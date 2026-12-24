@@ -9,6 +9,8 @@ esp-hal drives the chip. This crate says what each board wires where: its consol
 
 Both carry an ESP32-P4 of revision v3.x, the revision esp-hal supports.
 
+The `usb-host` feature hands the high-speed OTG controller to [usb-drivers](https://github.com/zompinc/usb-drivers)' `usb_host::dwc2` as a USB host: its registers, the memory it walks with the cache handled, and a clock.
+
 ## Building
 
 The toolchain, its version and the board's target come from `rust-toolchain.toml`, so `rustup` installs them on the first build. A program is built for one board, picked by a feature:
@@ -28,11 +30,11 @@ cargo test -p esp32p4-boards --lib --target x86_64-unknown-linux-gnu
 
 ## Running
 
-[docs/bench.md](docs/bench.md) has how the boards connect to the PC and how to flash a program. The programs print their version on the console first; `hello` then prints its uptime once a second.
+[docs/bench.md](docs/bench.md) has how the boards connect to the PC and how to flash a program. The programs print their version on the console first; `hello` then prints its uptime once a second. `usb-host-probe` brings the high-speed port up as a host, prints the registers it set, and reads the descriptors of each device plugged into it.
 
 ## Layout
 
-- `src/`: the library, one module per board.
+- `src/`: the library, one module per board, and `usb_host` for the `usb-host` feature.
 - `firmware/`: programs that run on the boards. They take their version from git (`version.json`, read by `firmware/build.rs`).
 
 ## License

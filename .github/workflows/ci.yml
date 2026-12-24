@@ -59,6 +59,7 @@ jobs:
       - name: Clippy
         run: |
           cargo clippy --release -p esp32p4-boards --lib -- -D warnings
+          cargo clippy --release -p esp32p4-boards --lib --features usb-host -- -D warnings
           cargo clippy --release -p esp32p4-boards-firmware --features nano --bins -- -D warnings
           cargo clippy --release -p esp32p4-boards-firmware --features wt99p4c5-s1 --bins -- -D warnings
 
@@ -70,7 +71,7 @@ jobs:
       - name: Docs
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --no-deps -p esp32p4-boards
+        run: cargo doc --no-deps -p esp32p4-boards --features usb-host
 
       - name: Build programs
         run: |

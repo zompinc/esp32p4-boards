@@ -13,6 +13,8 @@
 #![no_std]
 
 pub mod nano;
+#[cfg(feature = "usb-host")]
+pub mod usb_host;
 pub mod wt99p4c5_s1;
 
 /// What a board wires where, by GPIO number.
