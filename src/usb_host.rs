@@ -7,16 +7,19 @@
 //!
 //! # The memory
 //!
-//! The driver wants [`dwc2::AREA_BYTES`]: first [`dwc2::DESCRIPTOR_BYTES`]
-//! that the processor does not cache, then buffers that it may. The ESP32-P4
+//! The driver wants [`dwc2::BASE_AREA_BYTES`]: first
+//! [`dwc2::DESCRIPTOR_BYTES`] that the processor does not cache, then buffers
+//! that it may; then, for isochronous endpoints, a pool of up to a megabyte,
+//! which the program hands [`parts`] as [`Page`]s. The ESP32-P4
 //! caches its internal RAM in the L1 data cache, and reaches the same RAM
 //! uncached `0x4000_0000` higher (esp-hal's `#[ram(unstable(uncached))]`). The
 //! controller reads and writes physical RAM. So the descriptor pages are
 //! `uncached` statics, which the controller reaches at their address less
 //! `0x4000_0000`, and the buffer pages are ordinary statics, written back and
-//! invalidated through the cache as the driver asks.
+//! invalidated through the cache as the driver asks, as are the pool's.
 //!
-//! Each page is 4 KiB and 4 KiB aligned, as the driver checks.
+//! Each page is 4 KiB and 4 KiB aligned, as the driver checks. The regions
+//! need not touch: no buffer crosses a page.
 
 #![allow(unsafe_code, reason = "registers, and memory the controller shares")]
 
@@ -38,7 +41,9 @@ const USB_UTMI: usize = 0x5009_C000;
 const UNCACHED_ALIAS: usize = 0x4000_0000;
 /// The L1 data cache's line.
 const CACHE_LINE: usize = 64;
-const BUFFER_BYTES: usize = dwc2::AREA_BYTES - dwc2::DESCRIPTOR_BYTES;
+/// The driver's page, which no buffer crosses.
+pub const PAGE_BYTES: usize = 4096;
+const BUFFER_BYTES: usize = dwc2::BASE_AREA_BYTES - dwc2::DESCRIPTOR_BYTES;
 
 /// `N` bytes the controller and the processor share, page-aligned.
 #[repr(C, align(4096))]
@@ -56,6 +61,29 @@ static DESCRIPTORS: Pages<{ dwc2::DESCRIPTOR_BYTES }> =
     Pages(UnsafeCell::new([0; dwc2::DESCRIPTOR_BYTES]));
 
 static BUFFERS: Pages<BUFFER_BYTES> = Pages(UnsafeCell::new([0; BUFFER_BYTES]));
+
+/// A page of the isochronous pool a program hands [`parts`]: in internal
+/// RAM, or in PSRAM for more than fits there. Only the controller and the
+/// driver reach its bytes.
+#[repr(transparent)]
+pub struct Page(Pages<PAGE_BYTES>);
+
+impl Page {
+    /// A page of zeros.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(Pages(UnsafeCell::new([0; PAGE_BYTES])))
+    }
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// SAFETY: as `Pages`.
+unsafe impl bytemuck::Zeroable for Page {}
 
 /// Whether [`parts`] has handed the memory out.
 static TAKEN: AtomicBool = AtomicBool::new(false);
@@ -94,53 +122,92 @@ impl HostRegisters for Registers<'_> {
     }
 }
 
-/// The memory the controller walks: [`dwc2::AREA_BYTES`], its descriptor
-/// pages uncached and its buffer pages cached.
+/// The memory the controller walks: [`dwc2::BASE_AREA_BYTES`], its
+/// descriptor pages uncached and its buffer pages cached, then the pool's
+/// pages, cached.
 pub struct Memory {
-    _private: (),
+    pool: &'static [Page],
+}
+
+/// A run of the area that is one block of memory.
+struct Region {
+    /// Its first offset in the area.
+    offset: usize,
+    len: usize,
+    base: *mut u8,
+    cached: bool,
 }
 
 impl Memory {
-    /// The processor's address of the byte at `offset`, and whether it is
-    /// in the cached part.
-    fn place(offset: usize) -> Option<(*mut u8, bool)> {
-        if offset < dwc2::DESCRIPTOR_BYTES {
-            Some((DESCRIPTORS.0.get().cast::<u8>().wrapping_add(offset), false))
-        } else if offset < dwc2::AREA_BYTES {
-            let at = offset - dwc2::DESCRIPTOR_BYTES;
-            Some((BUFFERS.0.get().cast::<u8>().wrapping_add(at), true))
-        } else {
-            None
-        }
+    fn regions(&self) -> [Region; 3] {
+        [
+            Region {
+                offset: 0,
+                len: dwc2::DESCRIPTOR_BYTES,
+                base: DESCRIPTORS.0.get().cast(),
+                cached: false,
+            },
+            Region {
+                offset: dwc2::DESCRIPTOR_BYTES,
+                len: BUFFER_BYTES,
+                base: BUFFERS.0.get().cast(),
+                cached: true,
+            },
+            Region {
+                offset: dwc2::BASE_AREA_BYTES,
+                len: self.len() - dwc2::BASE_AREA_BYTES,
+                base: self.pool.as_ptr().cast_mut().cast(),
+                cached: true,
+            },
+        ]
     }
 
-    /// The cache lines over `offset..offset + len` in the cached part, as
+    /// The processor's address of the byte at `offset`, and whether it is
+    /// in a cached part.
+    fn place(&self, offset: usize) -> Option<(*mut u8, bool)> {
+        self.regions()
+            .into_iter()
+            .find(|r| (r.offset..r.offset + r.len).contains(&offset))
+            .map(|r| (r.base.wrapping_add(offset - r.offset), r.cached))
+    }
+
+    /// The cache lines over `offset..offset + len` in each cached part, as
     /// esp-hal's cache operations take them.
-    fn lines(offset: usize, len: usize) -> Option<DmaAlignedRef<'static, [UnsafeCell<u8>]>> {
-        let start = offset.max(dwc2::DESCRIPTOR_BYTES) - dwc2::DESCRIPTOR_BYTES;
-        let end = offset.saturating_add(len).min(dwc2::AREA_BYTES);
-        let end = end.checked_sub(dwc2::DESCRIPTOR_BYTES)?;
-        if start >= end {
-            return None;
-        }
-        let start = start / CACHE_LINE * CACHE_LINE;
-        let end = end.div_ceil(CACHE_LINE) * CACHE_LINE;
-        let base = BUFFERS.0.get().cast::<UnsafeCell<u8>>();
-        // SAFETY: `start..end` lies inside `BUFFERS`, whose bytes are
-        // `UnsafeCell`s: the controller may write them meanwhile.
-        let lines = unsafe { core::slice::from_raw_parts(base.add(start), end - start) };
-        DmaAlignedRef::new(lines).ok()
+    fn lines(
+        &self,
+        offset: usize,
+        len: usize,
+    ) -> impl Iterator<Item = DmaAlignedRef<'static, [UnsafeCell<u8>]>> {
+        let end = offset.saturating_add(len);
+        self.regions()
+            .into_iter()
+            .filter(|r| r.cached)
+            .filter_map(move |r| {
+                let start = offset.max(r.offset) - r.offset;
+                let stop = end.min(r.offset + r.len).checked_sub(r.offset)?;
+                if start >= stop {
+                    return None;
+                }
+                // Each region is whole pages, so whole lines.
+                let start = start / CACHE_LINE * CACHE_LINE;
+                let stop = stop.div_ceil(CACHE_LINE) * CACHE_LINE;
+                let base = r.base.cast::<UnsafeCell<u8>>();
+                // SAFETY: `start..stop` lies inside the region, whose bytes are
+                // `UnsafeCell`s: the controller may write them meanwhile.
+                let lines = unsafe { core::slice::from_raw_parts(base.add(start), stop - start) };
+                DmaAlignedRef::new(lines).ok()
+            })
     }
 }
 
 impl Dma for Memory {
     fn len(&self) -> usize {
-        dwc2::AREA_BYTES
+        (dwc2::BASE_AREA_BYTES + self.pool.len() * PAGE_BYTES).min(dwc2::AREA_BYTES)
     }
 
     #[expect(clippy::cast_ptr_alignment, reason = "the offset is checked aligned")]
     fn read32(&self, offset: usize) -> u32 {
-        match Self::place(offset) {
+        match self.place(offset) {
             // SAFETY: inside the area, at an aligned word.
             Some((at, _)) if offset.is_multiple_of(4) => unsafe {
                 at.cast::<u32>().read_volatile()
@@ -151,28 +218,28 @@ impl Dma for Memory {
 
     #[expect(clippy::cast_ptr_alignment, reason = "the offset is checked aligned")]
     fn write32(&mut self, offset: usize, value: u32) {
-        if let Some((at, _)) = Self::place(offset).filter(|_| offset.is_multiple_of(4)) {
+        if let Some((at, _)) = self.place(offset).filter(|_| offset.is_multiple_of(4)) {
             // SAFETY: inside the area, at an aligned word.
             unsafe { at.cast::<u32>().write_volatile(value) }
         }
     }
 
     fn read8(&self, offset: usize) -> u8 {
-        Self::place(offset).map_or(0, |(at, _)| {
+        self.place(offset).map_or(0, |(at, _)| {
             // SAFETY: inside the area.
             unsafe { at.read_volatile() }
         })
     }
 
     fn write8(&mut self, offset: usize, value: u8) {
-        if let Some((at, _)) = Self::place(offset) {
+        if let Some((at, _)) = self.place(offset) {
             // SAFETY: inside the area.
             unsafe { at.write_volatile(value) }
         }
     }
 
     fn device_address(&self, offset: usize) -> Option<u32> {
-        let (at, cached) = Self::place(offset)?;
+        let (at, cached) = self.place(offset)?;
         let physical = if cached {
             at as usize
         } else {
@@ -182,17 +249,13 @@ impl Dma for Memory {
     }
 
     fn flush(&self, offset: usize, len: usize) {
-        if let Some(lines) = Self::lines(offset, len) {
-            lines.writeback();
-        }
+        self.lines(offset, len).for_each(|lines| lines.writeback());
     }
 
     fn invalidate(&self, offset: usize, len: usize) {
         // The driver flushes every buffer it writes before the controller
         // may write it, so the whole lines dropped here hold nothing dirty.
-        if let Some(lines) = Self::lines(offset, len) {
-            lines.invalidate();
-        }
+        self.lines(offset, len).for_each(|lines| lines.invalidate());
     }
 
     fn barrier(&self) {
@@ -236,7 +299,12 @@ pub type HostParts<'d> = Parts<Registers<'d>, Memory, Clock>;
 
 /// Switch the high-speed controller's PHY to host mode and hand back what
 /// the driver is built from; `None` the second time, as there is one area.
-pub fn parts(usb: USB_HS<'_>) -> Option<HostParts<'_>> {
+///
+/// `pool` is the isochronous endpoints' buffers, past
+/// [`dwc2::BASE_AREA_BYTES`]: none for control and interrupt pipes alone, 64
+/// pages for one endpoint of 1024 bytes a microframe, 128 for 3x1024, and
+/// past [`dwc2::AREA_BYTES`] unused.
+pub fn parts<'d>(usb: USB_HS<'d>, pool: &'static [Page]) -> Option<HostParts<'d>> {
     if TAKEN.swap(true, Ordering::AcqRel) {
         return None;
     }
@@ -244,7 +312,7 @@ pub fn parts(usb: USB_HS<'_>) -> Option<HostParts<'_>> {
     host_mode_phy();
     Some(Parts {
         registers: Registers { _usb: usb },
-        memory: Memory { _private: () },
+        memory: Memory { pool },
         clock: Clock,
     })
 }

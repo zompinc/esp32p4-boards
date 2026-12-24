@@ -36,6 +36,10 @@ const BRING_UP: [(&str, u32); 5] = [
     ("HPTXFSIZ", 0x100),
 ];
 
+/// The isochronous pool: enough for one endpoint of 1024 bytes a
+/// microframe, in internal RAM.
+static POOL: [usb_host::Page; 64] = [const { usb_host::Page::new() }; 64];
+
 /// The address the probe gives the device.
 const ADDRESS: u8 = 1;
 
@@ -49,7 +53,7 @@ fn main() -> ! {
         BOARD.name
     );
 
-    let Some(parts) = usb_host::parts(peripherals.USB_HS) else {
+    let Some(parts) = usb_host::parts(peripherals.USB_HS, &POOL) else {
         panic!("the controller's parts were taken twice");
     };
     let mut host = match Controller::start(parts) {
