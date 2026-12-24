@@ -30,7 +30,7 @@ cargo test -p esp32p4-boards --lib --target x86_64-unknown-linux-gnu
 
 ## Running
 
-[docs/bench.md](docs/bench.md) has how the boards connect to the PC and how to flash a program. The programs print their version on the console first; `hello` then prints its uptime once a second. `usb-host-probe` brings the high-speed port up as a host, prints the registers it set, and reads the descriptors of each device plugged into it. `usb-webcam-probe` streams a UVC webcam on that port, MJPEG at 640x480 and then 1920x1080, and reports each second the frames that arrived whole; 1080p needs its buffers in PSRAM (`--features nano,psram-pool`).
+[docs/bench.md](docs/bench.md) has how the boards connect to the PC and how to flash a program. The programs print their version on the console first; `hello` then prints its uptime once a second. `usb-host-probe` brings the high-speed port up as a host, prints the registers it set, and reads the descriptors of each device plugged into it. `usb-webcam-probe` streams a UVC webcam on that port, MJPEG at 640x480 and then 1920x1080, and reports each second the frames that arrived whole; 1080p needs its buffers in PSRAM (`--features nano,psram-pool`). `usb-headset-probe` drives a USB headset there: a 1 kHz tone to its earpiece and its microphone's level, for 30 s.
 
 ## Layout
 
