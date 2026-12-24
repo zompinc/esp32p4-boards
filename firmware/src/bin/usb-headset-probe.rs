@@ -120,6 +120,12 @@ fn run<H: Host>(host: &mut H, mut earphones: Earphones) {
     let (mut in_writes, mut in_reads) = (0_u64, 0_u64);
     while second < SECONDS {
         passes += 1;
+        // Takes what the controller finished, so `iso_room` sees it, and
+        // restarts a halted stream.
+        if let Err(error) = host.service(|_| {}) {
+            error!("service: {error:?}");
+            break;
+        }
         let t0 = Instant::now();
         // At most a queue's worth each way a pass, so neither side starves
         // the other or the clock.

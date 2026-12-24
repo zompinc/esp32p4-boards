@@ -199,6 +199,11 @@ fn read<H: Host>(host: &mut H, iso: usize, stall: Option<u64>) {
                 count(&mut tally, ended.error);
                 starting = true;
             }
+        } else if let Err(error) = host.service(|_| {}) {
+            // Caught up: the driver takes what finished and restarts a
+            // halted stream.
+            error!("service: {error:?}");
+            return;
         }
         if begun.elapsed().as_secs() > second {
             second += 1;
