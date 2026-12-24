@@ -22,6 +22,15 @@ esp-backtrace = { version = "0.21", features = ["esp32p4", "panic-handler", "log
 # A `log` backend that writes to UART0, the console.
 esp-log = { version = "0.1", features = ["esp32p4", "log-04"] }
 log = "0.4"
+# usb-drivers (not on crates.io, so a pinned commit): chapter 9 and the
+# Endpoints a class uses, a USB Audio Class 2.0 headset function, and the
+# adapter that runs them over esp-hal's embassy-usb-driver driver.
+usb-function = { git = "https://github.com/zompinc/usb-drivers", rev = "84a2caaf453d3304961ea1fe1d0bb9d7a27b38f9" }
+usb-audio = { git = "https://github.com/zompinc/usb-drivers", rev = "84a2caaf453d3304961ea1fe1d0bb9d7a27b38f9" }
+# The DWC2 driver times its handshakes with embassy-time, which needs a
+# clock: `usb-headset` gives it esp-hal's.
+embassy-time-driver = "0.2"
+usb-function-embassy = { git = "https://github.com/zompinc/usb-drivers", rev = "84a2caaf453d3304961ea1fe1d0bb9d7a27b38f9" }
 
 [build-dependencies]
 # Version from git, as Nerdbank.GitVersioning does for .NET. In beta, so

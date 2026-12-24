@@ -843,6 +843,7 @@ version = "0.1.0"
 name = "esp32p4-boards-firmware"
 version = "0.0.0"
 dependencies = [
+ "embassy-time-driver",
  "esp-backtrace",
  "esp-bootloader-esp-idf",
  "esp-hal",
@@ -850,6 +851,9 @@ dependencies = [
  "esp32p4-boards",
  "log",
  "nerdbank-gitversioning",
+ "usb-audio",
+ "usb-function",
+ "usb-function-embassy",
 ]
 
 [[package]]
@@ -1728,6 +1732,29 @@ name = "unsafe-libyaml"
 version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
+
+[[package]]
+name = "usb-audio"
+version = "0.1.0"
+source = "git+https://github.com/zompinc/usb-drivers?rev=84a2caaf453d3304961ea1fe1d0bb9d7a27b38f9#84a2caaf453d3304961ea1fe1d0bb9d7a27b38f9"
+dependencies = [
+ "usb-function",
+]
+
+[[package]]
+name = "usb-function"
+version = "0.1.2"
+source = "git+https://github.com/zompinc/usb-drivers?rev=84a2caaf453d3304961ea1fe1d0bb9d7a27b38f9#84a2caaf453d3304961ea1fe1d0bb9d7a27b38f9"
+
+[[package]]
+name = "usb-function-embassy"
+version = "0.1.0"
+source = "git+https://github.com/zompinc/usb-drivers?rev=84a2caaf453d3304961ea1fe1d0bb9d7a27b38f9#84a2caaf453d3304961ea1fe1d0bb9d7a27b38f9"
+dependencies = [
+ "embassy-futures",
+ "embassy-usb-driver",
+ "usb-function",
+]
 
 [[package]]
 name = "vcell"
