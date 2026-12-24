@@ -30,6 +30,8 @@ use esp_hal::usb::otg::Usb;
 use usb_host::dwc2;
 use usb_host::{Clock as HostClock, Dma, Parts, Registers as HostRegisters};
 
+/// The controller's registers, below its FIFOs at `0x1000`.
+const REGISTER_BYTES: u32 = 0x1000;
 /// The high-speed UTMI PHY's registers.
 const USB_UTMI: usize = 0x5009_C000;
 /// How far above physical RAM the processor's uncached alias of it is.
@@ -64,25 +66,31 @@ pub struct Registers<'d> {
 }
 
 impl Registers<'_> {
-    fn at(offset: u32) -> *mut u32 {
-        USB_HS::PTR
-            .cast::<u8>()
-            .cast_mut()
-            .wrapping_add(offset as usize)
-            .cast()
+    /// The register at `offset`, if it is an aligned word among the
+    /// controller's registers (not its FIFOs, which descriptor DMA leaves
+    /// alone).
+    fn at(offset: u32) -> Option<*mut u32> {
+        (offset < REGISTER_BYTES && offset.is_multiple_of(4)).then(|| {
+            USB_HS::PTR
+                .cast::<u8>()
+                .cast_mut()
+                .wrapping_add(offset as usize)
+                .cast()
+        })
     }
 }
 
 impl HostRegisters for Registers<'_> {
     fn read32(&self, offset: u32) -> u32 {
-        // SAFETY: the driver reads the controller's own registers, inside its
-        // register block, which `_usb` holds.
-        unsafe { Self::at(offset).read_volatile() }
+        // SAFETY: an aligned register of the controller, which `_usb` holds.
+        Self::at(offset).map_or(0, |at| unsafe { at.read_volatile() })
     }
 
     fn write32(&mut self, offset: u32, value: u32) {
-        // SAFETY: as `read32`.
-        unsafe { Self::at(offset).write_volatile(value) }
+        if let Some(at) = Self::at(offset) {
+            // SAFETY: as `read32`.
+            unsafe { at.write_volatile(value) }
+        }
     }
 }
 
@@ -110,7 +118,7 @@ impl Memory {
     /// esp-hal's cache operations take them.
     fn lines(offset: usize, len: usize) -> Option<DmaAlignedRef<'static, [UnsafeCell<u8>]>> {
         let start = offset.max(dwc2::DESCRIPTOR_BYTES) - dwc2::DESCRIPTOR_BYTES;
-        let end = (offset + len).min(dwc2::AREA_BYTES);
+        let end = offset.saturating_add(len).min(dwc2::AREA_BYTES);
         let end = end.checked_sub(dwc2::DESCRIPTOR_BYTES)?;
         if start >= end {
             return None;
@@ -213,12 +221,13 @@ impl HostClock for Clock {
 }
 
 /// The controller's register at `offset`, read beside the driver: for a
-/// program that checks what the driver set.
+/// program that checks what the driver set. `None` past the registers or
+/// off a word.
 #[must_use]
-pub fn register(offset: u32) -> u32 {
-    // SAFETY: a read of the controller's register block; reading changes no
-    // register the driver uses (none of them clears on read).
-    unsafe { Registers::at(offset).read_volatile() }
+pub fn register(offset: u32) -> Option<u32> {
+    // SAFETY: an aligned register of the controller. Reading changes none
+    // of them: none clears on read.
+    Registers::at(offset).map(|at| unsafe { at.read_volatile() })
 }
 
 /// The controller's parts, as `usb_host::dwc2::Controller::start` takes
