@@ -9,10 +9,10 @@
 use esp_backtrace as _;
 use esp_hal::{main, time::Instant};
 use esp32p4_boards::usb_host;
+use esp32p4_boards::usb_host::PortEvent;
 use log::{error, info, warn};
 use usb_host_driver::{
-    dwc2::Controller,
-    host::{Data, Host, Place, RootReset, read_configuration},
+    host::{Data, Host, Target, read_configuration},
     usb::{DEVICE, Setup},
 };
 
@@ -53,12 +53,9 @@ fn main() -> ! {
         BOARD.name
     );
 
-    let Some(parts) = usb_host::parts(peripherals.USB_HS, &POOL) else {
-        panic!("the controller's parts were taken twice");
-    };
-    let mut host = match Controller::start(parts) {
+    let mut host = match usb_host::start(peripherals.USB_HS, &POOL) {
         Ok(host) => host,
-        Err((error, _)) => panic!("bring-up failed: {error:?}"),
+        Err(error) => panic!("bring-up failed: {error:?}"),
     };
     for (name, offset) in BRING_UP {
         info!("{name} = {:#010x?}", usb_host::register(offset));
@@ -66,47 +63,21 @@ fn main() -> ! {
 
     let mut last = Instant::now();
     loop {
-        let port = host.root_port();
-        if port.changed {
-            host.clear_root_changes();
-            info!(
-                "port: connected {} enabled {}",
-                port.connected, port.enabled
-            );
-            if port.connected {
-                probe(&mut host);
-            }
+        match usb_host::poll_port(&mut host) {
+            PortEvent::Quiet => {}
+            PortEvent::Device(target) => probe(&mut host, target),
+            other => warn!("port: {other:?}"),
         }
         if last.elapsed().as_secs() >= 10 {
             last = Instant::now();
-            info!("waiting; port connected {}", port.connected);
+            info!("waiting");
         }
     }
 }
 
-/// Reset the device on the port and read its descriptors.
-fn probe<H: Host>(host: &mut H) {
-    let speed = match host.reset_root_port(0) {
-        RootReset::Ready(speed) => speed,
-        other => {
-            warn!("reset: {other:?}");
-            return;
-        }
-    };
-    info!("reset: {speed:?}");
-    let place = Place {
-        root_port: 0,
-        route: 0,
-        speed,
-        translator: None,
-    };
-    let mut target = match host.open(&place) {
-        Ok(target) => target,
-        Err(error) => {
-            error!("open: {error:?}");
-            return;
-        }
-    };
+/// Address the device at `target` and read its descriptors.
+fn probe<H: Host>(host: &mut H, mut target: Target) {
+    info!("device at {:?} speed", target.speed);
     let mut config = [0; 1024];
     match read_configuration(host, &mut target, ADDRESS, &mut config) {
         Ok(bytes) => info!(

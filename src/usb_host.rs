@@ -28,9 +28,11 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use esp_hal::dma::aligned::DmaAlignedRef;
 use esp_hal::peripherals::{HP_SYS, LP_AON_CLKRST, LP_SYS, USB_HS};
+use esp_hal::psram::Psram;
 use esp_hal::time::Instant;
 use esp_hal::usb::otg::Usb;
 use usb_host::dwc2;
+use usb_host::host::{Error as HostError, Host as HostTrait, Place, RootReset, Target};
 use usb_host::{Clock as HostClock, Dma, Parts, Registers as HostRegisters};
 
 /// The controller's registers, below its FIFOs at `0x1000`.
@@ -89,6 +91,29 @@ impl Default for Page {
 
 // SAFETY: as `Pages`.
 unsafe impl bytemuck::Zeroable for Page {}
+
+/// Up to `pages` of PSRAM, as a pool for [`parts`]; fewer if PSRAM is
+/// smaller, none if it did not start. Takes `psram`, so nothing else uses
+/// the memory.
+///
+/// Whether the controller reaches PSRAM is for a bench run to show.
+#[must_use]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "taking `psram` is what keeps the memory to the pool"
+)]
+pub fn psram_pool(psram: Psram, pages: usize) -> &'static [Page] {
+    let (start, len) = psram.raw_parts();
+    let first = (start as usize).next_multiple_of(PAGE_BYTES);
+    let room = (start as usize + len).saturating_sub(first) / PAGE_BYTES;
+    if !PSRAM.contains(&first) {
+        return &[];
+    }
+    // SAFETY: `first` lies in mapped PSRAM, page-aligned, with `room`
+    // pages after it. `psram`, the one handle to that memory, ends here, so
+    // no one else hands it out. Any bytes are a valid `Page`, whose bytes are `UnsafeCell`s.
+    unsafe { core::slice::from_raw_parts(first as *const Page, pages.min(room)) }
+}
 
 /// Whether [`parts`] has handed the memory out.
 static TAKEN: AtomicBool = AtomicBool::new(false);
@@ -313,6 +338,72 @@ pub fn register(offset: u32) -> Option<u32> {
 /// The controller's parts, as `usb_host::dwc2::Controller::start` takes
 /// them.
 pub type HostParts<'d> = Parts<Registers<'d>, Memory, Clock>;
+
+/// The high-speed port's host: usb-drivers' DWC2 driver on this chip.
+pub type Host<'d> = dwc2::Controller<Registers<'d>, Memory, Clock>;
+
+/// Why [`start`] gave no host.
+#[derive(Debug)]
+pub enum StartError {
+    /// The controller's memory was handed out already.
+    Taken,
+    /// The driver's bring-up failed.
+    Driver(dwc2::Error),
+}
+
+/// Bring the high-speed port up as a host, with `pool` for isochronous
+/// endpoints, as [`parts`] takes it.
+///
+/// # Errors
+///
+/// [`StartError::Taken`] the second time, and what the driver's bring-up
+/// found.
+pub fn start<'d>(usb: USB_HS<'d>, pool: &'static [Page]) -> Result<Host<'d>, StartError> {
+    let parts = parts(usb, pool).ok_or(StartError::Taken)?;
+    dwc2::Controller::start(parts).map_err(|(error, _)| StartError::Driver(error))
+}
+
+/// What [`poll_port`] found on the root port.
+#[derive(Debug)]
+pub enum PortEvent {
+    /// Nothing changed.
+    Quiet,
+    /// The device went.
+    Gone,
+    /// A device came, was reset, and waits at address 0.
+    Device(Target),
+    /// A device came, and its reset gave this.
+    ResetFailed(RootReset),
+    /// A device came and reset, and the driver would not open it.
+    OpenFailed(HostError),
+}
+
+/// See whether a device came or went on the one root port, and reset and
+/// open one that came.
+pub fn poll_port<H: HostTrait>(host: &mut H) -> PortEvent {
+    let port = host.root_port(0);
+    if !port.changed {
+        return PortEvent::Quiet;
+    }
+    host.clear_root_changes(0);
+    if !port.connected {
+        return PortEvent::Gone;
+    }
+    let speed = match host.reset_root_port(0) {
+        RootReset::Ready(speed) => speed,
+        other => return PortEvent::ResetFailed(other),
+    };
+    let place = Place {
+        root_port: 0,
+        route: 0,
+        speed,
+        translator: None,
+    };
+    match host.open(&place) {
+        Ok(target) => PortEvent::Device(target),
+        Err(error) => PortEvent::OpenFailed(error),
+    }
+}
 
 /// Switch the high-speed controller's PHY to host mode and hand back what
 /// the driver is built from; `None` the second time, as there is one area.
