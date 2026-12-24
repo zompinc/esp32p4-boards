@@ -38,3 +38,5 @@ workspace = true
 # Which board a program is built for. Pick exactly one.
 nano = []
 wt99p4c5-s1 = []
+# `usb-webcam-probe`: the isochronous pool in PSRAM, for 1080p.
+psram-pool = []
