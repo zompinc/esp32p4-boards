@@ -2,10 +2,11 @@
 //! function, answered through usb-function-embassy over esp-hal's DWC2
 //! driver. It checks isochronous transfers both ways at high speed.
 //!
-//! The microphone sends a 1 kHz triangle wave. Once a second the console
-//! shows which streams the host has open, how many packets and bytes the host
-//! sent to the speaker, and how many packets went to the microphone and the
-//! feedback endpoint.
+//! The microphone sends a 1 kHz triangle wave. Every 10 s the console shows
+//! which streams the host has open, how many packets and bytes the host sent
+//! to the speaker, and how many packets went to the microphone and the
+//! feedback endpoint: 10,000 each at 1 ms a packet. Printing a line stops the
+//! loop for about 10 ms, so each costs about 10 packets each way.
 
 #![no_std]
 #![no_main]
@@ -225,7 +226,7 @@ const TONE: [u8; SAMPLES_PER_PACKET * 2] = {
     bytes
 };
 
-/// What moved in the last second.
+/// What moved since the last report.
 #[derive(Default)]
 struct Counts {
     speaker_packets: u32,
@@ -253,13 +254,13 @@ fn main() -> ! {
     let mut device = Device::new();
 
     let mut counts = Counts::default();
-    let mut second = Instant::now();
+    let mut report_start = Instant::now();
     let mut packet = [0; 128];
     loop {
         port.poll(pump.as_mut(), &mut device);
         move_audio(&mut port, &device, &mut counts, &mut packet);
-        if second.elapsed().as_millis() >= 1000 {
-            second = Instant::now();
+        if report_start.elapsed().as_millis() >= 10_000 {
+            report_start = Instant::now();
             report(&state, &device, &counts);
             counts = Counts::default();
         }
