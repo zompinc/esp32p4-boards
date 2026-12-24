@@ -4,7 +4,9 @@
 //! From Waveshare's schematic (`ESP32-P4-NANO-schematic.pdf`, which prints no
 //! revision; the copy read in December 2026). Its USB-C socket carries only the
 //! USB-to-serial bridge and the board's power; its Type-A socket is the
-//! high-speed OTG port. Neither full-speed PHY reaches a socket: both are on
+//! high-speed OTG port, whose 5 V comes through a current-limited switch (U2)
+//! that is always on: its enable is pulled up, with no GPIO to drive. Neither
+//! full-speed PHY reaches a socket: both are on
 //! header P1, the one on the Ethernet jack's side.
 
 use crate::{Board, Console, UsbFsConnector};
