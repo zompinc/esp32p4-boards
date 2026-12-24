@@ -34,7 +34,8 @@ esp_bootloader_esp_idf::esp_app_desc!();
 const ADDRESS: u8 = 1;
 /// The frame sizes streamed, in order, and for how long.
 const SIZES: [(u16, u16); 2] = [(640, 480), (1920, 1080)];
-const SECONDS: u64 = 30;
+const SECONDS: u64 = SECONDS_KEPT as u64;
+const SECONDS_KEPT: usize = 30;
 /// When, into the first size, the reader stops, and for how long.
 const STALL_AT_SECONDS: u64 = 10;
 const STALL_MILLIS: u64 = 100;
@@ -137,8 +138,10 @@ fn run<H: Host>(host: &mut H, mut webcam: Webcam) {
 }
 
 /// What one second brought.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Tally {
+    /// `iso_missed` at its end.
+    missed: u32,
     packets: u32,
     bytes: usize,
     whole: u32,
@@ -149,8 +152,12 @@ struct Tally {
 }
 
 /// Read the stream for [`SECONDS`], stopping for [`STALL_MILLIS`] at
-/// `stall` seconds, and log each second.
+/// `stall` seconds, then log each second. Nothing is logged while it
+/// reads: a line takes the console about 13 ms with interrupts off, which
+/// is most of the queue.
 fn read<H: Host>(host: &mut H, iso: usize, stall: Option<u64>) {
+    let mut seconds = [Tally::default(); SECONDS_KEPT];
+    let mut stall_result = None;
     let mut packet = [0; PACKET_BYTES];
     let mut frames = Frames::new();
     // Whether the next bytes start a frame.
@@ -175,11 +182,7 @@ fn read<H: Host>(host: &mut H, iso: usize, stall: Option<u64>) {
                     break;
                 }
             }
-            info!(
-                "stalled {STALL_MILLIS} ms: missed {} -> {}, resumed {resumed}",
-                before,
-                host.iso_missed(iso)
-            );
+            stall_result = Some((second, before, host.iso_missed(iso), resumed));
             frames.lost();
             missed = host.iso_missed(iso);
         }
@@ -211,21 +214,37 @@ fn read<H: Host>(host: &mut H, iso: usize, stall: Option<u64>) {
             // Caught up: the driver takes what finished and restarts a
             // halted stream.
             error!("service: {error:?}");
-            return;
+            break;
         }
         if begun.elapsed().as_secs() > second {
+            tally.missed = host.iso_missed(iso);
+            if let Some(slot) = seconds.get_mut(usize::try_from(second).unwrap_or(usize::MAX)) {
+                *slot = tally;
+            }
             second += 1;
-            info!(
-                "{second:2} s: {} frames whole, {} in error, {} not JPEG; {} packets, {} bytes; missed {}",
-                tally.whole,
-                tally.errors,
-                tally.not_jpeg,
-                tally.packets,
-                tally.bytes,
-                host.iso_missed(iso)
-            );
             tally = Tally::default();
         }
+    }
+    for (index, tally) in seconds
+        .iter()
+        .take(usize::try_from(second).unwrap_or(SECONDS_KEPT))
+        .enumerate()
+    {
+        if let Some((at, before, after, resumed)) = stall_result
+            && usize::try_from(at).is_ok_and(|at| at == index)
+        {
+            info!("stalled {STALL_MILLIS} ms: missed {before} -> {after}, resumed {resumed}");
+        }
+        info!(
+            "{:2} s: {} frames whole, {} in error, {} not JPEG; {} packets, {} bytes; missed {}",
+            index + 1,
+            tally.whole,
+            tally.errors,
+            tally.not_jpeg,
+            tally.packets,
+            tally.bytes,
+            tally.missed
+        );
     }
 }
 
