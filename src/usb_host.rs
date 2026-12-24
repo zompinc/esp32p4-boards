@@ -32,6 +32,8 @@ use esp_hal::psram::Psram;
 use esp_hal::time::Instant;
 use esp_hal::usb::otg::Usb;
 use usb_host::dwc2;
+
+use crate::cache_lines::lines_in;
 use usb_host::host::{Error as HostError, Host as HostTrait, Place, RootReset, Target};
 use usb_host::{Clock as HostClock, Dma, Parts, Registers as HostRegisters};
 
@@ -220,25 +222,15 @@ impl Memory {
         offset: usize,
         len: usize,
     ) -> impl Iterator<Item = DmaAlignedRef<'static, [UnsafeCell<u8>]>> {
-        let end = offset.saturating_add(len);
-        self.regions()
-            .into_iter()
-            .filter(|r| r.line > 0)
-            .filter_map(move |r| {
-                let start = offset.max(r.offset) - r.offset;
-                let stop = end.min(r.offset + r.len).checked_sub(r.offset)?;
-                if start >= stop {
-                    return None;
-                }
-                // Each region is whole pages, so whole lines.
-                let start = start / r.line * r.line;
-                let stop = stop.div_ceil(r.line) * r.line;
-                let base = r.base.cast::<UnsafeCell<u8>>();
-                // SAFETY: `start..stop` lies inside the region, whose bytes are
-                // `UnsafeCell`s: the controller may write them meanwhile.
-                let lines = unsafe { core::slice::from_raw_parts(base.add(start), stop - start) };
-                DmaAlignedRef::new(lines).ok()
-            })
+        self.regions().into_iter().filter_map(move |r| {
+            let range = lines_in(&(r.offset..r.offset + r.len), r.line, offset, len)?;
+            let (start, stop) = (range.start, range.end);
+            let base = r.base.cast::<UnsafeCell<u8>>();
+            // SAFETY: `start..stop` lies inside the region, whose bytes are
+            // `UnsafeCell`s: the controller may write them meanwhile.
+            let lines = unsafe { core::slice::from_raw_parts(base.add(start), stop - start) };
+            DmaAlignedRef::new(lines).ok()
+        })
     }
 }
 
