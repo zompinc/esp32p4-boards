@@ -137,6 +137,48 @@ fn run<H: Host>(host: &mut H, mut webcam: Webcam) {
     info!("done; replug the camera to run again");
 }
 
+/// One payload as it came: for a frame that does not start as a JPEG does.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    /// The packet's length, header included.
+    len: usize,
+    /// The payload header, up to its 12 bytes (`bHeaderLength`,
+    /// `bmHeaderInfo`, PTS, SCR).
+    header: [u8; 12],
+    /// The first data bytes.
+    data: [u8; 16],
+}
+
+impl Seen {
+    fn of(packet: &[u8], data: &[u8]) -> Self {
+        let mut seen = Seen {
+            len: packet.len(),
+            ..Seen::default()
+        };
+        let header = packet.len() - data.len();
+        for (to, from) in seen.header.iter_mut().zip(&packet[..header]) {
+            *to = *from;
+        }
+        for (to, from) in seen.data.iter_mut().zip(data) {
+            *to = *from;
+        }
+        seen
+    }
+}
+
+/// A frame that did not start as a JPEG does: the last two payloads of the
+/// frame before it, and its own first three.
+#[derive(Clone, Copy, Default)]
+struct Odd {
+    second: u64,
+    before: [Option<Seen>; 2],
+    first: [Option<Seen>; 3],
+    taken: usize,
+}
+
+/// The most odd frames kept.
+const ODD_KEPT: usize = 4;
+
 /// What one second brought.
 #[derive(Clone, Copy, Default)]
 struct Tally {
@@ -158,6 +200,10 @@ struct Tally {
 fn read<H: Host>(host: &mut H, iso: usize, stall: Option<u64>) {
     let mut seconds = [Tally::default(); SECONDS_KEPT];
     let mut stall_result = None;
+    let mut odd = [Odd::default(); ODD_KEPT];
+    let mut odd_count: usize = 0;
+    // The last two payloads, newest last.
+    let mut recent: [Option<Seen>; 2] = [None; 2];
     let mut packet = [0; PACKET_BYTES];
     let mut frames = Frames::new();
     // Whether the next bytes start a frame.
@@ -200,9 +246,30 @@ fn read<H: Host>(host: &mut H, iso: usize, stall: Option<u64>) {
                 starting = true;
             }
             if !payload.data.is_empty() {
+                let raw = packet.get(..len).unwrap_or_default();
+                let seen = Seen::of(raw, payload.data);
+                // Payloads of an odd frame still being taken.
+                if let Some(event) = odd_count
+                    .checked_sub(1)
+                    .and_then(|i| odd.get_mut(i))
+                    .filter(|e| e.taken < 3 && !starting)
+                {
+                    event.first[event.taken] = Some(seen);
+                    event.taken += 1;
+                }
                 if starting && !payload.data.starts_with(&JPEG_START) {
                     tally.not_jpeg += 1;
+                    if let Some(event) = odd.get_mut(odd_count) {
+                        *event = Odd {
+                            second,
+                            before: recent,
+                            first: [Some(seen), None, None],
+                            taken: 1,
+                        };
+                        odd_count += 1;
+                    }
                 }
+                recent = [recent[1], Some(seen)];
                 starting = false;
                 tally.bytes += payload.data.len();
             }
@@ -225,11 +292,35 @@ fn read<H: Host>(host: &mut H, iso: usize, stall: Option<u64>) {
             tally = Tally::default();
         }
     }
-    for (index, tally) in seconds
-        .iter()
-        .take(usize::try_from(second).unwrap_or(SECONDS_KEPT))
-        .enumerate()
-    {
+    let kept = usize::try_from(second).unwrap_or(SECONDS_KEPT);
+    report(
+        seconds.get(..kept).unwrap_or(&seconds),
+        stall_result,
+        odd.get(..odd_count).unwrap_or_default(),
+    );
+}
+
+/// Log what [`read`] held: the odd frames' payloads, then each second.
+fn report(seconds: &[Tally], stall_result: Option<(u64, u32, u32, bool)>, odd: &[Odd]) {
+    for event in odd {
+        info!("frame not starting FF D8, in second {}:", event.second + 1);
+        let payloads = event
+            .before
+            .iter()
+            .map(|s| ("  before", s))
+            .chain(event.first.iter().map(|s| ("  its own", s)));
+        for (name, seen) in payloads {
+            if let Some(seen) = seen {
+                info!(
+                    "{name}: {} bytes, header {:02x?}, data {:02x?}",
+                    seen.len,
+                    &seen.header[..usize::from(seen.header[0]).min(12)],
+                    seen.data
+                );
+            }
+        }
+    }
+    for (index, tally) in seconds.iter().enumerate() {
         if let Some((at, before, after, resumed)) = stall_result
             && usize::try_from(at).is_ok_and(|at| at == index)
         {
