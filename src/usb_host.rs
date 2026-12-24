@@ -24,6 +24,7 @@
 #![allow(unsafe_code, reason = "registers, and memory the controller shares")]
 
 use core::cell::UnsafeCell;
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use esp_hal::dma::aligned::DmaAlignedRef;
@@ -213,6 +214,22 @@ impl Memory {
             .map(|r| (r.base.wrapping_add(offset - r.offset), r.line > 0))
     }
 
+    /// The parts of the area's `offset..offset + len` in each region: the
+    /// processor's address of each part, and where it falls in the range.
+    fn spans(&self, offset: usize, len: usize) -> impl Iterator<Item = (*mut u8, Range<usize>)> {
+        let end = offset.saturating_add(len);
+        self.regions().into_iter().filter_map(move |r| {
+            let start = offset.max(r.offset);
+            let stop = end.min(r.offset + r.len);
+            (start < stop).then(|| {
+                (
+                    r.base.wrapping_add(start - r.offset),
+                    start - offset..stop - offset,
+                )
+            })
+        })
+    }
+
     /// The cache lines over `offset..offset + len` in each cached part, as
     /// esp-hal's cache operations take them. Rounding out to whole lines
     /// is safe because the driver flushes every write to a buffer at once,
@@ -269,6 +286,31 @@ impl Dma for Memory {
         if let Some((at, _)) = self.place(offset) {
             // SAFETY: inside the area.
             unsafe { at.write_volatile(value) }
+        }
+    }
+
+    fn read_bytes(&self, offset: usize, bytes: &mut [u8]) {
+        // What lies outside the area reads as zero, as `read8` gives it.
+        bytes.fill(0);
+        for (at, range) in self.spans(offset, bytes.len()) {
+            let Some(to) = bytes.get_mut(range) else {
+                continue;
+            };
+            // SAFETY: `at` starts `to.len()` bytes inside one region. The
+            // controller writes the region only where the driver has not yet
+            // invalidated it for reading, and `to` is the caller's own.
+            unsafe { core::ptr::copy_nonoverlapping(at, to.as_mut_ptr(), to.len()) };
+        }
+    }
+
+    fn write_bytes(&mut self, offset: usize, bytes: &[u8]) {
+        for (at, range) in self.spans(offset, bytes.len()) {
+            let Some(from) = bytes.get(range) else {
+                continue;
+            };
+            // SAFETY: as `read_bytes`; the driver writes a buffer the
+            // controller is not reading, and flushes it after.
+            unsafe { core::ptr::copy_nonoverlapping(from.as_ptr(), at, from.len()) };
         }
     }
 

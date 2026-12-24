@@ -31,6 +31,13 @@ unsafe impl Sync for Lines {}
 // SAFETY: zero bytes are a valid `Lines`.
 unsafe impl bytemuck::Zeroable for Lines {}
 
+#[repr(C, align(4096))]
+struct Page(UnsafeCell<[u32; 1024]>);
+
+// SAFETY: as `Lines`.
+unsafe impl Sync for Page {}
+
+static PAGE: Page = Page(UnsafeCell::new([0; 1024]));
 static CACHED: Lines = Lines(UnsafeCell::new([0; 64]));
 #[esp_hal::ram(unstable(uncached, zeroed))]
 static UNCACHED: Lines = Lines(UnsafeCell::new([0; 64]));
@@ -90,6 +97,15 @@ fn main() -> ! {
     });
     time("writeback 128 bytes", |_| line.writeback());
     time("invalidate 128 bytes", |_| line.invalidate());
+    // SAFETY: inside `PAGE`, of `UnsafeCell`s.
+    let packet = unsafe {
+        DmaAlignedRef::new_unchecked(&*core::ptr::slice_from_raw_parts(
+            PAGE.0.get().cast::<UnsafeCell<u8>>(),
+            3072,
+        ))
+    };
+    time("writeback 3072 bytes", |_| packet.writeback());
+    time("invalidate 3072 bytes", |_| packet.invalidate());
     info!("done");
     loop {
         core::hint::spin_loop();

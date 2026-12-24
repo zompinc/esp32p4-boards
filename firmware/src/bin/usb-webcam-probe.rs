@@ -159,6 +159,7 @@ fn read<H: Host>(host: &mut H, iso: usize, stall: Option<u64>) {
     let begun = Instant::now();
     let mut second = 0;
     let mut stalled = false;
+    let mut missed = host.iso_missed(iso);
     while second < SECONDS {
         if !stalled && stall.is_some_and(|at| begun.elapsed().as_secs() >= at) {
             stalled = true;
@@ -180,8 +181,15 @@ fn read<H: Host>(host: &mut H, iso: usize, stall: Option<u64>) {
                 host.iso_missed(iso)
             );
             frames.lost();
+            missed = host.iso_missed(iso);
         }
         if let Some(len) = host.iso_read(iso, &mut packet) {
+            // A packet missed spoils the frame it fell in.
+            let now_missed = host.iso_missed(iso);
+            if now_missed != missed {
+                missed = now_missed;
+                frames.lost();
+            }
             tally.packets += 1;
             let payload = frames.push(packet.get(..len).unwrap_or_default());
             if let Some(ended) = payload.before {
