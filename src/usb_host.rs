@@ -39,8 +39,13 @@ const REGISTER_BYTES: u32 = 0x1000;
 const USB_UTMI: usize = 0x5009_C000;
 /// How far above physical RAM the processor's uncached alias of it is.
 const UNCACHED_ALIAS: usize = 0x4000_0000;
-/// The L1 data cache's line.
+/// The L1 data cache's line, over internal RAM.
 const CACHE_LINE: usize = 64;
+/// The line over PSRAM, which the L2 cache backs. Its line is 64 or 128
+/// bytes as configured; esp-hal assumes 128, and refuses less.
+const PSRAM_CACHE_LINE: usize = 128;
+/// Where the processor maps PSRAM.
+const PSRAM: core::ops::Range<usize> = 0x4800_0000..0x4C00_0000;
 /// The driver's page, which no buffer crosses.
 pub const PAGE_BYTES: usize = 4096;
 const BUFFER_BYTES: usize = dwc2::BASE_AREA_BYTES - dwc2::DESCRIPTOR_BYTES;
@@ -135,7 +140,17 @@ struct Region {
     offset: usize,
     len: usize,
     base: *mut u8,
-    cached: bool,
+    /// Its cache line; 0 if it is not cached.
+    line: usize,
+}
+
+/// The cache line over memory at `base`.
+fn line_at(base: *const u8) -> usize {
+    if PSRAM.contains(&(base as usize)) {
+        PSRAM_CACHE_LINE
+    } else {
+        CACHE_LINE
+    }
 }
 
 impl Memory {
@@ -145,19 +160,19 @@ impl Memory {
                 offset: 0,
                 len: dwc2::DESCRIPTOR_BYTES,
                 base: DESCRIPTORS.0.get().cast(),
-                cached: false,
+                line: 0,
             },
             Region {
                 offset: dwc2::DESCRIPTOR_BYTES,
                 len: BUFFER_BYTES,
                 base: BUFFERS.0.get().cast(),
-                cached: true,
+                line: CACHE_LINE,
             },
             Region {
                 offset: dwc2::BASE_AREA_BYTES,
                 len: self.len() - dwc2::BASE_AREA_BYTES,
                 base: self.pool.as_ptr().cast_mut().cast(),
-                cached: true,
+                line: line_at(self.pool.as_ptr().cast()),
             },
         ]
     }
@@ -168,11 +183,13 @@ impl Memory {
         self.regions()
             .into_iter()
             .find(|r| (r.offset..r.offset + r.len).contains(&offset))
-            .map(|r| (r.base.wrapping_add(offset - r.offset), r.cached))
+            .map(|r| (r.base.wrapping_add(offset - r.offset), r.line > 0))
     }
 
     /// The cache lines over `offset..offset + len` in each cached part, as
-    /// esp-hal's cache operations take them.
+    /// esp-hal's cache operations take them. Rounding out to whole lines
+    /// is safe because the driver flushes every write to a buffer at once,
+    /// so no line it shares with a neighbour is dirty when invalidated.
     fn lines(
         &self,
         offset: usize,
@@ -181,7 +198,7 @@ impl Memory {
         let end = offset.saturating_add(len);
         self.regions()
             .into_iter()
-            .filter(|r| r.cached)
+            .filter(|r| r.line > 0)
             .filter_map(move |r| {
                 let start = offset.max(r.offset) - r.offset;
                 let stop = end.min(r.offset + r.len).checked_sub(r.offset)?;
@@ -189,8 +206,8 @@ impl Memory {
                     return None;
                 }
                 // Each region is whole pages, so whole lines.
-                let start = start / CACHE_LINE * CACHE_LINE;
-                let stop = stop.div_ceil(CACHE_LINE) * CACHE_LINE;
+                let start = start / r.line * r.line;
+                let stop = stop.div_ceil(r.line) * r.line;
                 let base = r.base.cast::<UnsafeCell<u8>>();
                 // SAFETY: `start..stop` lies inside the region, whose bytes are
                 // `UnsafeCell`s: the controller may write them meanwhile.
