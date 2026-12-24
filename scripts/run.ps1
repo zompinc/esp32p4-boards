@@ -60,20 +60,20 @@ try {
 
   # RTS is wired to EN and DTR to the boot pin: open with both low, then
   # pulse RTS to reset into the program.
-  $serial = [System.IO.Ports.SerialPort]::new($Port, 115200)
-  $serial.DtrEnable = $false
-  $serial.RtsEnable = $false
-  $serial.Open()
+  $console = [System.IO.Ports.SerialPort]::new($Port, 115200)
+  $console.DtrEnable = $false
+  $console.RtsEnable = $false
+  $console.Open()
   Set-Content $Log "=== $Program on the $Board, reset $(Get-Date -AsUTC -Format o)"
   try {
-    $serial.RtsEnable = $true; Start-Sleep -Milliseconds 200; $serial.RtsEnable = $false
+    $console.RtsEnable = $true; Start-Sleep -Milliseconds 200; $console.RtsEnable = $false
     $end = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $end) {
-      $text = $serial.ReadExisting()
+      $text = $console.ReadExisting()
       if ($text) { [System.IO.File]::AppendAllText($Log, $text) }
       Start-Sleep -Milliseconds 50
     }
-  } finally { $serial.Close() }
+  } finally { $console.Close() }
 } finally { Remove-Item $busy -ErrorAction SilentlyContinue }
 
 Get-Content $Log

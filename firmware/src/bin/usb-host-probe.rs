@@ -58,7 +58,10 @@ fn main() -> ! {
         Err(error) => panic!("bring-up failed: {error:?}"),
     };
     for (name, offset) in BRING_UP {
-        info!("{name} = {:#010x?}", usb_host::register(offset));
+        match usb_host::register(offset) {
+            Some(value) => info!("{name} = {value:#010x}"),
+            None => warn!("{name}: no register at {offset:#x}"),
+        }
     }
 
     let mut last = Instant::now();
