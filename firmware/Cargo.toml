@@ -22,6 +22,9 @@ esp-backtrace = { version = "0.21", features = ["esp32p4", "panic-handler", "log
 # A `log` backend that writes to UART0, the console.
 esp-log = { version = "0.1", features = ["esp32p4", "log-04"] }
 log = "0.4"
+# `memory-cost` puts a zero-filled static in uncached RAM, which esp-hal
+# asks to be `Zeroable`.
+bytemuck = "1.25"
 # usb-drivers' host stack, which `usb-host-probe` drives: the same pinned
 # commit as esp32p4-boards' own, renamed beside its `usb_host` module.
 usb-host-driver = { package = "usb-host", git = "https://github.com/zompinc/usb-drivers", rev = "36e1069", default-features = false, features = ["dwc2"] }

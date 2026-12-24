@@ -38,6 +38,8 @@ const TONE: [i16; 48] = [
     -6499, -7094, -7568, -7913, -8122, -8192, -8122, -7913, -7568, -7094, -6499, -5793, -4987,
     -4096, -3135, -2120, -1069,
 ];
+/// The most packets each way one pass of the loop moves.
+const PER_PASS: usize = 64;
 /// The most bytes one packet carries either way.
 const PACKET_BYTES: usize = 1024;
 
@@ -46,7 +48,9 @@ static POOL: [usb_host::Page; 16] = [const { usb_host::Page::new() }; 16];
 
 #[main]
 fn main() -> ! {
-    let peripherals = esp_hal::init(esp_hal::Config::default());
+    // esp-hal starts the ESP32-P4 at 100 MHz; USB streams need all 400.
+    let peripherals =
+        esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
     esp_log::init_uart!(peripherals);
     info!(
         "usb-headset-probe {} on {}",
@@ -111,8 +115,18 @@ fn run<H: Host>(host: &mut H, mut earphones: Earphones) {
     let (mut written, mut read, mut peak) = (0_u32, 0_u32, 0_u16);
     let begun = Instant::now();
     let mut second = 0;
+    let mut passes = 0_u32;
+    // Microseconds this second in writes, reads, and the rest of the loop.
+    let (mut in_writes, mut in_reads) = (0_u64, 0_u64);
     while second < SECONDS {
-        while host.iso_room(earpiece) > 0 {
+        passes += 1;
+        let t0 = Instant::now();
+        // At most a queue's worth each way a pass, so neither side starves
+        // the other or the clock.
+        for _ in 0..PER_PASS {
+            if host.iso_room(earpiece) == 0 {
+                break;
+            }
             let Some(bytes) = packet.get_mut(..out_bytes) else {
                 break;
             };
@@ -122,18 +136,25 @@ fn run<H: Host>(host: &mut H, mut earphones: Earphones) {
             }
             written += 1;
         }
-        while let Some(len) = host.iso_read(microphone, &mut packet) {
+        let t1 = Instant::now();
+        for _ in 0..PER_PASS {
+            let Some(len) = host.iso_read(microphone, &mut packet) else {
+                break;
+            };
             read += 1;
             peak = peak.max(loudest(packet.get(..len).unwrap_or_default()));
         }
+        in_writes += (t1 - t0).as_micros();
+        in_reads += t1.elapsed().as_micros();
         if begun.elapsed().as_secs() > second {
             second += 1;
             info!(
-                "{second:2} s: earpiece {written} packets, missed {}; microphone {read} packets, peak {peak}, missed {}",
+                "{second:2} s: earpiece {written} packets, {} queued, missed {}; microphone {read} packets, peak {peak}, missed {}; writes {in_writes} us, reads {in_reads} us, {passes} passes",
+                host.iso_queued(earpiece),
                 host.iso_missed(earpiece),
                 host.iso_missed(microphone)
             );
-            (written, read, peak) = (0, 0, 0);
+            (written, read, peak, in_writes, in_reads) = (0, 0, 0, 0, 0);
         }
     }
     earphones.release(host);

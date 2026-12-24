@@ -48,7 +48,9 @@ static POOL: [usb_host::Page; 64] = [const { usb_host::Page::new() }; 64];
 
 #[main]
 fn main() -> ! {
-    let peripherals = esp_hal::init(esp_hal::Config::default());
+    // esp-hal starts the ESP32-P4 at 100 MHz; USB streams need all 400.
+    let peripherals =
+        esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
     esp_log::init_uart!(peripherals);
     info!(
         "usb-webcam-probe {} on {}",

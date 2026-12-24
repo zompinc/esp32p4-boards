@@ -848,6 +848,7 @@ dependencies = [
 name = "esp32p4-boards-firmware"
 version = "0.0.0"
 dependencies = [
+ "bytemuck",
  "esp-backtrace",
  "esp-bootloader-esp-idf",
  "esp-hal",
