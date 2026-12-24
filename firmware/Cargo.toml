@@ -1,0 +1,37 @@
+[package]
+name = "esp32p4-boards-firmware"
+# The programs take their version from git (build.rs), not from here.
+version = "0.0.0"
+edition = "2024"
+# nerdbank-gitversioning, in build.rs, needs 1.95; esp-hal needs 1.100.
+rust-version = "1.100"
+description = "Programs that run on ESP32-P4 boards with esp32p4-boards"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/zompinc/esp32p4-boards"
+publish = false
+
+[dependencies]
+esp32p4-boards = { path = ".." }
+# The chip's drivers and runtime. Most ESP32-P4 drivers, and esp-log's
+# console, are behind `unstable`.
+esp-hal = { version = "1.3", features = ["esp32p4", "log-04", "unstable"] }
+# The application descriptor ESP-IDF's second-stage bootloader looks for.
+esp-bootloader-esp-idf = { version = "0.7", features = ["esp32p4"] }
+# Prints a panic and its backtrace on the console.
+esp-backtrace = { version = "0.21", features = ["esp32p4", "panic-handler", "log-04"] }
+# A `log` backend that writes to UART0, the console.
+esp-log = { version = "0.1", features = ["esp32p4", "log-04"] }
+log = "0.4"
+
+[build-dependencies]
+# Version from git, as Nerdbank.GitVersioning does for .NET. In beta, so
+# pinned exactly; the version rockchip-hal uses.
+nerdbank-gitversioning = "=3.11.206-beta.g71caefc180"
+
+[lints]
+workspace = true
+
+[features]
+# Which board a program is built for. Pick exactly one.
+nano = []
+wt99p4c5-s1 = []

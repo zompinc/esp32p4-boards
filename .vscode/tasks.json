@@ -1,0 +1,29 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build",
+      "detail": "Both boards' programs, release",
+      "type": "shell",
+      "command": "cargo build --release -p esp32p4-boards-firmware --features nano && cargo build --release -p esp32p4-boards-firmware --features wt99p4c5-s1",
+      "problemMatcher": ["$rustc"],
+      "group": { "kind": "build", "isDefault": true }
+    },
+    {
+      // The library's unit tests run on the host; the boards have no test harness.
+      "label": "test",
+      "type": "process",
+      "command": "cargo",
+      "args": [
+        "test",
+        "-p",
+        "esp32p4-boards",
+        "--lib",
+        "--target",
+        "x86_64-pc-windows-msvc"
+      ],
+      "problemMatcher": ["$rustc"],
+      "group": { "kind": "test", "isDefault": true }
+    }
+  ]
+}

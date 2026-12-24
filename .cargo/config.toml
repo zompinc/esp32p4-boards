@@ -1,0 +1,20 @@
+# The boards' target, so a plain `cargo build` builds for them. Host-side unit
+# tests pass `--target` for the host (see the README).
+[build]
+target = "riscv32imafc-unknown-none-elf"
+
+[target.riscv32imafc-unknown-none-elf]
+# `cargo run` flashes the program and shows its console. Set ESPFLASH_PORT to
+# the board's serial port first.
+runner = "espflash flash --chip esp32p4 --monitor"
+rustflags = [
+  # esp-hal's linker script, which pulls in the memory map and the ROM's
+  # function addresses.
+  "-C", "link-arg=-Tlinkall.x",
+  # Readable backtraces from esp-backtrace.
+  "-C", "force-frame-pointers",
+]
+
+[env]
+# esp-log's level, read when the program is compiled.
+ESP_LOG = "info"

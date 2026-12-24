@@ -1,0 +1,30 @@
+# Bench
+
+How the boards are wired to the PC, how to flash them and how to reset them. The conventions for sharing a PC with other boards' sessions are in the `zomp-bench` skill.
+
+## Connections
+
+| Board         | Console (UART0, 115,200 baud)                                 | Other USB                                                                                                                                           |
+| ------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ESP32-P4-NANO | its USB-C socket: a CH343 (`1A86:55D3`), which also powers it | Type-A: the high-speed OTG port, a host port. Full-speed USB only on header P1 (pins 18, 19, 20), through a USB-C breakout; leave its VBUS unwired. |
+| WT99P4C5-S1   | USB-C J1: a CP2102N (`10C4:EA60`), which also powers it       | Type-A J4 (or USB-C J3, not both): the high-speed OTG port. USB-C J2: full-speed PHY 0, device only.                                                |
+
+Find a board's serial port by its bridge's USB ID and serial number, not by the order ports appear.
+
+## Flashing
+
+Both boards boot ESP-IDF's second-stage bootloader, which starts the app at `0x10000`. The chips here are revision v3.2: ESP-IDF v5.5.1's bootloader does not boot them (it loops on a watchdog reset), and v5.5.7 does. Keep a bootloader from v5.5.7 or later on the board, and write only the program:
+
+```sh
+espflash save-image --chip esp32p4 target/riscv32imafc-unknown-none-elf/release/hello hello.bin
+python -m esptool --chip esp32p4 -p <port> write-flash 0x10000 hello.bin
+```
+
+A board with no bootloader yet gets one with any ESP-IDF v5.5.7 build: `idf.py build merge-bin` in Espressif's `espressif/idf:release-v5.5` container, then `write-flash 0x0 build/merged-binary.bin`.
+
+## Resetting
+
+1. **The bridge's RTS line** resets the chip: both bridges wire RTS to EN and DTR to the boot pin. esptool resets the chip before and after it flashes. A serial terminal that opens the port with RTS asserted holds the chip in reset, so open it with RTS and DTR low.
+1. **Download mode** (`esptool --after no-reset ...`) leaves the ROM running, with its USB serial/JTAG unit on full-speed PHY 0. It is a quick check that PHY 0's wiring reaches the PC: a working connection shows `303A:1001`.
+
+The board is back when its console prints the bootloader's banner, then the program's first line.

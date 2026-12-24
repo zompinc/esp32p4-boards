@@ -1,0 +1,11 @@
+{
+  "name": "esp32p4-boards",
+  "private": true,
+  "scripts": {
+    "prepare": "husky"
+  },
+  "devDependencies": {
+    "husky": "^9.1.7",
+    "prettier": "^3.10.3"
+  }
+}
