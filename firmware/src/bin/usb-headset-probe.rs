@@ -30,7 +30,23 @@ esp_bootloader_esp_idf::esp_app_desc!();
 /// The address the program gives the headset.
 const ADDRESS: u8 = 1;
 const RATE: u32 = 48_000;
-const SECONDS: u64 = 30;
+const SECONDS: u64 = SECONDS_KEPT as u64;
+const SECONDS_KEPT: usize = 30;
+
+/// What one second brought, logged once the streams stop: a console line
+/// takes about 15 ms with interrupts off, longer than a queue lasts.
+#[derive(Clone, Copy, Default)]
+struct Second {
+    written: u32,
+    queued: usize,
+    earpiece_missed: u32,
+    read: u32,
+    peak: u16,
+    microphone_missed: u32,
+    in_writes: u64,
+    in_reads: u64,
+    passes: u32,
+}
 /// One cycle of a 1 kHz sine at 48 kHz, a quarter of full scale.
 const TONE: [i16; 48] = [
     0, 1069, 2120, 3135, 4096, 4987, 5793, 6499, 7094, 7568, 7913, 8122, 8192, 8122, 7913, 7568,
@@ -118,6 +134,7 @@ fn run<H: Host>(host: &mut H, mut earphones: Earphones) {
     let mut passes = 0_u32;
     // Microseconds this second in writes, reads, and the rest of the loop.
     let (mut in_writes, mut in_reads) = (0_u64, 0_u64);
+    let mut seconds = [Second::default(); SECONDS_KEPT];
     while second < SECONDS {
         passes += 1;
         // Takes what the controller finished, so `iso_room` sees it, and
@@ -154,16 +171,45 @@ fn run<H: Host>(host: &mut H, mut earphones: Earphones) {
         in_reads += t1.elapsed().as_micros();
         if begun.elapsed().as_secs() > second {
             second += 1;
-            info!(
-                "{second:2} s: earpiece {written} packets, {} queued, missed {}; microphone {read} packets, peak {peak}, missed {}; writes {in_writes} us, reads {in_reads} us, {passes} passes",
-                host.iso_queued(earpiece),
-                host.iso_missed(earpiece),
-                host.iso_missed(microphone)
-            );
+            if let Some(slot) = usize::try_from(second - 1)
+                .ok()
+                .and_then(|i| seconds.get_mut(i))
+            {
+                *slot = Second {
+                    written,
+                    queued: host.iso_queued(earpiece),
+                    earpiece_missed: host.iso_missed(earpiece),
+                    read,
+                    peak,
+                    microphone_missed: host.iso_missed(microphone),
+                    in_writes,
+                    in_reads,
+                    passes,
+                };
+            }
             (written, read, peak, in_writes, in_reads) = (0, 0, 0, 0, 0);
         }
     }
     earphones.release(host);
+    for (index, kept) in seconds
+        .iter()
+        .take(usize::try_from(second).unwrap_or(SECONDS_KEPT))
+        .enumerate()
+    {
+        info!(
+            "{:2} s: earpiece {} packets, {} queued, missed {}; microphone {} packets, peak {}, missed {}; writes {} us, reads {} us, {} passes",
+            index + 1,
+            kept.written,
+            kept.queued,
+            kept.earpiece_missed,
+            kept.read,
+            kept.peak,
+            kept.microphone_missed,
+            kept.in_writes,
+            kept.in_reads,
+            kept.passes
+        );
+    }
     info!("done; replug the headset to run again");
 }
 
