@@ -1,0 +1,109 @@
+//! Measures how often the high-speed controller's frame number register
+//! (HFNUM) reads wrong. Once a device on the port is reset and enabled, it
+//! reads HFNUM back to back for 30 s with nothing else going on and counts
+//! reads that jump ahead of the next one: the next read is lower, though the
+//! counter only moves forward. Each such jump is logged with the
+//! (micro)frame numbers on either side.
+
+#![no_std]
+#![no_main]
+
+use esp_backtrace as _;
+use esp_hal::{main, time::Instant};
+use esp32p4_boards::usb_host::{self, PortEvent};
+use log::{info, warn};
+
+#[cfg(all(feature = "nano", feature = "wt99p4c5-s1"))]
+compile_error!("pick one board feature, not both");
+#[cfg(feature = "nano")]
+use esp32p4_boards::nano::BOARD;
+#[cfg(feature = "wt99p4c5-s1")]
+use esp32p4_boards::wt99p4c5_s1::BOARD;
+#[cfg(not(any(feature = "nano", feature = "wt99p4c5-s1")))]
+compile_error!("pick a board: --features nano or --features wt99p4c5-s1");
+
+esp_bootloader_esp_idf::esp_app_desc!();
+
+/// No isochronous endpoints: no pool.
+static POOL: [usb_host::Page; 0] = [];
+
+/// The high-speed controller's `HFNUM`.
+const HFNUM: usize = 0x5000_0408;
+const SECONDS: u64 = 30;
+/// The most jumps logged one by one.
+const KEPT: usize = 32;
+
+#[main]
+fn main() -> ! {
+    let peripherals =
+        esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
+    esp_log::init_uart!(peripherals);
+    info!(
+        "usb-hfnum-probe {} on {}",
+        env!("FIRMWARE_VERSION"),
+        BOARD.name
+    );
+    let mut host = match usb_host::start(peripherals.USB_HS, &POOL) {
+        Ok(host) => host,
+        Err(error) => panic!("bring-up failed: {error:?}"),
+    };
+    let mut last = Instant::now();
+    loop {
+        match usb_host::poll_port(&mut host) {
+            PortEvent::Quiet => {}
+            PortEvent::Device(target) => {
+                info!(
+                    "{:?}-speed device on the port; reading HFNUM for {SECONDS} s",
+                    target.speed
+                );
+                measure();
+                info!("done; replug to run again");
+            }
+            other => warn!("port: {other:?}"),
+        }
+        if last.elapsed().as_secs() >= 10 {
+            last = Instant::now();
+            info!("waiting for a device");
+        }
+    }
+}
+
+#[expect(unsafe_code, reason = "HFNUM is not in esp-hal's register crate")]
+fn hfnum() -> u32 {
+    // SAFETY: a read of a read-only register of the controller, which
+    // `usb_host::start` has clocked and taken out of reset.
+    unsafe { core::ptr::read_volatile(HFNUM as *const u32) & 0x3fff }
+}
+
+/// Count and log the reads that jump ahead of the read after them.
+fn measure() {
+    let mut jumps = [(0_u32, 0_u32, 0_u32); KEPT];
+    let (mut reads, mut count, mut forward) = (0_u64, 0_usize, 0_u64);
+    let mut by_microframe = [0_u32; 8];
+    let mut before = hfnum();
+    let mut current = hfnum();
+    let begun = Instant::now();
+    while begun.elapsed().as_secs() < SECONDS {
+        let after = hfnum();
+        reads += 1;
+        // Ahead of both neighbours, which agree within one step.
+        let ahead = |x: u32, y: u32| (x.wrapping_sub(y) & 0x3fff) < 0x2000 && x != y;
+        if ahead(current, after) && ahead(current, before) && !ahead(before, after) {
+            if let Some(slot) = jumps.get_mut(count) {
+                *slot = (before, current, after);
+            }
+            count += 1;
+            by_microframe[(after & 7) as usize] += 1;
+        } else if current != before {
+            forward += 1;
+        }
+        before = current;
+        current = after;
+    }
+    for &(before, current, after) in jumps.iter().take(count) {
+        info!("jump: {before:#06x} then {current:#06x} then {after:#06x}");
+    }
+    info!(
+        "{reads} reads in {SECONDS} s, {forward} steps forward, {count} reads ahead of the next; by microframe of the next read: {by_microframe:?}"
+    );
+}
