@@ -27,7 +27,7 @@ log = "0.4"
 bytemuck = "1.25"
 # usb-drivers' host stack, which `usb-host-probe` drives: the same pinned
 # commit as esp32p4-boards' own, renamed beside its `usb_host` module.
-usb-host-driver = { package = "usb-host", git = "https://github.com/zompinc/usb-drivers", rev = "a0c9262", default-features = false, features = ["dwc2"] }
+usb-host-driver = { package = "usb-host", git = "https://github.com/zompinc/usb-drivers", rev = "e029f5f", default-features = false, features = ["dwc2"] }
 
 [build-dependencies]
 # Version from git, as Nerdbank.GitVersioning does for .NET. In beta, so
