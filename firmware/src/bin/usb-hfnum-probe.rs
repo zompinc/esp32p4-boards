@@ -97,13 +97,7 @@ fn streaming<H: Host>(host: &mut H, mut earphones: Earphones) {
     let out_bytes =
         earphones.earpiece.frames_per_interval(48_000) as usize * earphones.earpiece.frame_bytes();
     let mut packet = [0_u8; 1024];
-    let mut calls = 0_u32;
-    info!("both streams running:");
-    measure(|| {
-        calls += 1;
-        if !calls.is_multiple_of(256) {
-            return;
-        }
+    let mut feed = |host: &mut H| {
         let _ = host.service(|_| {});
         while host.iso_room(earpiece) > 0 {
             let Some(bytes) = packet.get_mut(..out_bytes) else {
@@ -115,13 +109,110 @@ fn streaming<H: Host>(host: &mut H, mut earphones: Earphones) {
             }
         }
         while host.iso_read(microphone, &mut packet).is_some() {}
+    };
+    info!("both streams running:");
+    let mut calls = 0_u32;
+    measure(|| {
+        calls += 1;
+        if calls.is_multiple_of(256) {
+            feed(host);
+        }
     });
+    for variant in Variant::ALL {
+        sequence(variant, || feed(host));
+    }
     info!(
         "earpiece missed {}, microphone missed {}",
         host.iso_missed(earpiece),
         host.iso_missed(microphone)
     );
     earphones.release(host);
+}
+
+/// What comes before three back-to-back HFNUM reads, as in the driver's
+/// reap before it read HFNUM until two reads agreed.
+#[derive(Clone, Copy, Debug)]
+enum Variant {
+    /// The earpiece channel's HCINT, a fence, then HFNUM.
+    HcintFence,
+    /// HCINT, then HFNUM.
+    Hcint,
+    /// A fence, then HFNUM.
+    Fence,
+    /// A write to uncached RAM, a fence, then HFNUM.
+    UncachedWriteFence,
+}
+
+impl Variant {
+    const ALL: [Variant; 4] = [
+        Variant::HcintFence,
+        Variant::Hcint,
+        Variant::Fence,
+        Variant::UncachedWriteFence,
+    ];
+}
+
+/// `HCINT` of channel 10: the earpiece's, the second isochronous channel
+/// after the control channel and the driver's eight pipes.
+const EARPIECE_HCINT: usize = 0x5000_0500 + 0x20 * 10 + 0x08;
+
+/// A word in uncached RAM, as the driver's descriptors are.
+#[esp_hal::ram(unstable(uncached, zeroed))]
+static mut UNCACHED_WORD: u32 = 0;
+
+#[expect(
+    unsafe_code,
+    reason = "raw register reads, a fence and an uncached write"
+)]
+fn before(variant: Variant, n: u32) {
+    // SAFETY: HCINT is a register of the controller `usb_host::start`
+    // clocked; reading it has no side effect (its bits clear on a write).
+    // The fence has no operands. UNCACHED_WORD is this program's own,
+    // written only here, from one thread.
+    unsafe {
+        match variant {
+            Variant::HcintFence | Variant::Hcint => {
+                let _ = core::ptr::read_volatile(EARPIECE_HCINT as *const u32);
+            }
+            Variant::UncachedWriteFence => {
+                core::ptr::write_volatile(core::ptr::addr_of_mut!(UNCACHED_WORD), n);
+            }
+            Variant::Fence => {}
+        }
+        if !matches!(variant, Variant::Hcint) {
+            core::arch::asm!("fence iorw, iorw", options(nostack, preserves_flags));
+        }
+    }
+}
+
+/// For 30 s, `variant` then three HFNUM reads, counting a first read ahead
+/// of the second and third, which agree within a step; `feed` runs every 256
+/// rounds to keep the streams going.
+fn sequence(variant: Variant, mut feed: impl FnMut()) {
+    let ahead = |x: u32, y: u32| (x.wrapping_sub(y) & 0x3fff) < 0x2000 && x != y;
+    let (mut rounds, mut count) = (0_u32, 0_u32);
+    let mut by_microframe = [0_u32; 8];
+    let mut first_jumps = [(0_u32, 0_u32); 4];
+    let begun = Instant::now();
+    while begun.elapsed().as_secs() < SECONDS {
+        rounds += 1;
+        if rounds.is_multiple_of(256) {
+            feed();
+        }
+        before(variant, rounds);
+        let (one, two, three) = (hfnum(), hfnum(), hfnum());
+        if ahead(one, two) && ahead(one, three) && !ahead(two, three) {
+            if let Some(slot) = first_jumps.get_mut(count as usize) {
+                *slot = (one, two);
+            }
+            count += 1;
+            by_microframe[(two & 7) as usize] += 1;
+        }
+    }
+    info!(
+        "{variant:?}: {rounds} rounds in {SECONDS} s, {count} first reads ahead; by microframe {by_microframe:?}; first {:x?}",
+        &first_jumps[..(count as usize).min(4)]
+    );
 }
 
 /// Count and log the reads that jump ahead of the read after them, calling
