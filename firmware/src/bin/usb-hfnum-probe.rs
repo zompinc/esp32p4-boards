@@ -95,7 +95,7 @@ fn streaming<H: Host>(host: &mut H, mut earphones: Earphones) {
         }
     };
     let out_bytes =
-        earphones.earpiece.frames_per_interval(48_000) as usize * earphones.earpiece.frame_bytes();
+        earphones.frames_each_interval(48_000).1 as usize * earphones.earpiece.frame_bytes();
     let mut packet = [0_u8; 1024];
     let mut feed = |host: &mut H| {
         let _ = host.service(|_| {});

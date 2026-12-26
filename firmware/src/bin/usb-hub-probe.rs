@@ -237,7 +237,7 @@ fn stream<H: Host>(host: &mut H, mut earphones: Earphones) {
         }
     };
     let out_bytes =
-        earphones.earpiece.frames_per_interval(RATE) as usize * earphones.earpiece.frame_bytes();
+        earphones.frames_each_interval(RATE).1 as usize * earphones.earpiece.frame_bytes();
     let mut packet = [0_u8; 1024];
     let (mut written, mut read) = (0_u32, 0_u32);
     let begun = Instant::now();

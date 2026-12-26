@@ -122,7 +122,7 @@ fn run<H: Host>(host: &mut H, mut earphones: Earphones) {
         }
     };
     let out = earphones.earpiece;
-    let frames = out.frames_per_interval(RATE) as usize;
+    let frames = earphones.frames_each_interval(RATE).1 as usize;
     let out_bytes = frames * out.frame_bytes();
     info!("earpiece: {frames} frames, {out_bytes} bytes a packet");
 
