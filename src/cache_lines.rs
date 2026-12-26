@@ -23,9 +23,31 @@ pub(crate) fn lines_in(
     Some(start..stop)
 }
 
+/// Internal RAM, as the processor reaches it through its cache.
+pub(crate) const INTERNAL_RAM: Range<usize> = 0x4FF0_0000..0x4FFC_0000;
+/// Where the processor maps PSRAM.
+pub(crate) const PSRAM: Range<usize> = 0x4800_0000..0x4C00_0000;
+/// The L1 data cache's line, over internal RAM.
+pub(crate) const CACHE_LINE: usize = 64;
+/// The line over PSRAM, which the L2 cache backs. Its line is 64 or 128
+/// bytes as configured; esp-hal assumes 128, and refuses less.
+pub(crate) const PSRAM_CACHE_LINE: usize = 128;
+
+/// The cache line over a pool of `len` bytes at `address`, if the
+/// controller can be given it: cached internal RAM or PSRAM, where the
+/// processor's address is the controller's too.
+pub(crate) fn pool_line(address: usize, len: usize) -> Option<usize> {
+    let _ = len;
+    if PSRAM.contains(&address) {
+        Some(PSRAM_CACHE_LINE)
+    } else {
+        Some(CACHE_LINE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::lines_in;
+    use super::{CACHE_LINE, PSRAM_CACHE_LINE, lines_in, pool_line};
 
     const PAGE: usize = 4096;
 
@@ -67,5 +89,28 @@ mod tests {
             lines_in(&region, 64, PAGE + 4000, usize::MAX),
             Some(3968..PAGE)
         );
+    }
+
+    #[test]
+    fn a_pool_in_internal_ram_or_psram_gets_its_line() {
+        assert_eq!(pool_line(0x4FF4_0000, 16 * PAGE), Some(CACHE_LINE));
+        assert_eq!(pool_line(0x4800_0000, 128 * PAGE), Some(PSRAM_CACHE_LINE));
+    }
+
+    #[test]
+    fn a_pool_anywhere_else_is_refused() {
+        // The uncached alias of internal RAM.
+        assert_eq!(pool_line(0x8FF4_0000, PAGE), None);
+        // TCM, and LP RAM.
+        assert_eq!(pool_line(0x3010_0000, PAGE), None);
+        assert_eq!(pool_line(0x5010_8000, PAGE), None);
+        // Running off the end of internal RAM, or of PSRAM.
+        assert_eq!(pool_line(0x4FFC_0000 - PAGE, 2 * PAGE), None);
+        assert_eq!(pool_line(0x4C00_0000 - PAGE, 2 * PAGE), None);
+    }
+
+    #[test]
+    fn an_empty_pool_is_fine_anywhere() {
+        assert_eq!(pool_line(0x8FF4_0000, 0), Some(CACHE_LINE));
     }
 }
