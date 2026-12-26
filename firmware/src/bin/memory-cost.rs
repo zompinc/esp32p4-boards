@@ -11,12 +11,8 @@ use core::cell::UnsafeCell;
 
 use esp_backtrace as _;
 use esp_hal::{dma::aligned::DmaAlignedRef, main, time::Instant};
+use esp32p4_boards_firmware::{banner, init};
 use log::info;
-
-#[cfg(feature = "nano")]
-use esp32p4_boards::nano::BOARD;
-#[cfg(feature = "wt99p4c5-s1")]
-use esp32p4_boards::wt99p4c5_s1::BOARD;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -54,11 +50,9 @@ fn time(name: &str, mut f: impl FnMut(u32)) {
 
 #[main]
 fn main() -> ! {
-    // esp-hal starts the ESP32-P4 at 100 MHz; USB streams need all 400.
-    let peripherals =
-        esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
+    let peripherals = init();
     esp_log::init_uart!(peripherals);
-    info!("memory-cost {} on {}", env!("FIRMWARE_VERSION"), BOARD.name);
+    banner("memory-cost");
     let cached = CACHED.0.get().cast::<u32>();
     let uncached = UNCACHED.0.get().cast::<u32>();
     // SAFETY: both statics are 256 bytes, 128-aligned, of `UnsafeCell`s.

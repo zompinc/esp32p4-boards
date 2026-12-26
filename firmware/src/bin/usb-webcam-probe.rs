@@ -12,21 +12,13 @@
 
 use esp_backtrace as _;
 use esp_hal::{main, time::Instant};
-use esp32p4_boards::usb_host::{self, PortEvent};
+use esp32p4_boards::usb_host;
+use esp32p4_boards_firmware::{banner, each_device, host, init};
 use log::{error, info, warn};
 use usb_host_driver::{
     host::Host,
     uvc::{Frames, Kind, Webcam},
 };
-
-#[cfg(all(feature = "nano", feature = "wt99p4c5-s1"))]
-compile_error!("pick one board feature, not both");
-#[cfg(feature = "nano")]
-use esp32p4_boards::nano::BOARD;
-#[cfg(feature = "wt99p4c5-s1")]
-use esp32p4_boards::wt99p4c5_s1::BOARD;
-#[cfg(not(any(feature = "nano", feature = "wt99p4c5-s1")))]
-compile_error!("pick a board: --features nano or --features wt99p4c5-s1");
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -49,16 +41,9 @@ static POOL: [usb_host::Page; 64] = [const { usb_host::Page::new() }; 64];
 
 #[main]
 fn main() -> ! {
-    // esp-hal starts the ESP32-P4 at 100 MHz; USB streams need all 400.
-    let peripherals =
-        esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
+    let peripherals = init();
     esp_log::init_uart!(peripherals);
-    info!(
-        "usb-webcam-probe {} on {}",
-        env!("FIRMWARE_VERSION"),
-        BOARD.name
-    );
-
+    banner("usb-webcam-probe");
     #[cfg(feature = "psram-pool")]
     let pool = usb_host::psram_pool(
         esp_hal::psram::Psram::new(peripherals.PSRAM, esp_hal::psram::PsramConfig::default()),
@@ -71,26 +56,15 @@ fn main() -> ! {
         pool.len(),
         pool.as_ptr() as usize
     );
-
-    let mut host = match usb_host::start(peripherals.USB_HS, pool) {
-        Ok(host) => host,
-        Err(error) => panic!("bring-up failed: {error:?}"),
-    };
-    let mut last = Instant::now();
-    loop {
-        match usb_host::poll_port(&mut host) {
-            PortEvent::Quiet => {}
-            PortEvent::Device(target) => match Webcam::enumerate(&mut host, target, ADDRESS) {
-                Ok(webcam) => run(&mut host, webcam),
-                Err(error) => error!("enumerate: {error:?}"),
-            },
-            other => warn!("port: {other:?}"),
-        }
-        if last.elapsed().as_secs() >= 10 {
-            last = Instant::now();
-            info!("waiting for a camera");
-        }
-    }
+    let mut host = host(peripherals.USB_HS, pool);
+    each_device(
+        &mut host,
+        "a camera",
+        |host, target| match Webcam::enumerate(host, target, ADDRESS) {
+            Ok(webcam) => run(host, webcam),
+            Err(error) => error!("enumerate: {error:?}"),
+        },
+    )
 }
 
 /// Stream each of [`SIZES`], then release the camera.

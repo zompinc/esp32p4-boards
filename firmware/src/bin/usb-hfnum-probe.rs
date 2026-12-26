@@ -12,18 +12,10 @@
 
 use esp_backtrace as _;
 use esp_hal::{main, time::Instant};
-use esp32p4_boards::usb_host::{self, PortEvent};
-use log::{error, info, warn};
-use usb_host_driver::{host::Host, uac::Earphones};
-
-#[cfg(all(feature = "nano", feature = "wt99p4c5-s1"))]
-compile_error!("pick one board feature, not both");
-#[cfg(feature = "nano")]
-use esp32p4_boards::nano::BOARD;
-#[cfg(feature = "wt99p4c5-s1")]
-use esp32p4_boards::wt99p4c5_s1::BOARD;
-#[cfg(not(any(feature = "nano", feature = "wt99p4c5-s1")))]
-compile_error!("pick a board: --features nano or --features wt99p4c5-s1");
+use esp32p4_boards::usb_host;
+use esp32p4_boards_firmware::{Streams, banner, each_device, host, init};
+use log::info;
+use usb_host_driver::uac::Earphones;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -38,42 +30,23 @@ const KEPT: usize = 32;
 
 #[main]
 fn main() -> ! {
-    let peripherals =
-        esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
+    let peripherals = init();
     esp_log::init_uart!(peripherals);
-    info!(
-        "usb-hfnum-probe {} on {}",
-        env!("FIRMWARE_VERSION"),
-        BOARD.name
-    );
-    let mut host = match usb_host::start(peripherals.USB_HS, &POOL) {
-        Ok(host) => host,
-        Err(error) => panic!("bring-up failed: {error:?}"),
-    };
-    let mut last = Instant::now();
-    loop {
-        match usb_host::poll_port(&mut host) {
-            PortEvent::Quiet => {}
-            PortEvent::Device(target) => {
-                info!(
-                    "{:?}-speed device on the port; reading HFNUM for {SECONDS} s",
-                    target.speed
-                );
-                info!("idle bus:");
-                measure(|| {});
-                match Earphones::enumerate(&mut host, target, 1) {
-                    Ok(earphones) => streaming(&mut host, earphones),
-                    Err(error) => info!("not a headset ({error:?}); done"),
-                }
-                info!("done; replug to run again");
-            }
-            other => warn!("port: {other:?}"),
+    banner("usb-hfnum-probe");
+    let mut host = host(peripherals.USB_HS, &POOL);
+    each_device(&mut host, "a device", |host, target| {
+        info!(
+            "{:?}-speed device on the port; reading HFNUM for {SECONDS} s",
+            target.speed
+        );
+        info!("idle bus:");
+        measure(|| {});
+        match Earphones::enumerate(host, target, 1) {
+            Ok(earphones) => streaming(host, earphones),
+            Err(error) => info!("not a headset ({error:?}); done"),
         }
-        if last.elapsed().as_secs() >= 10 {
-            last = Instant::now();
-            info!("waiting for a device");
-        }
-    }
+        info!("done; replug to run again");
+    })
 }
 
 #[expect(unsafe_code, reason = "HFNUM is not in esp-hal's register crate")]
@@ -85,46 +58,27 @@ fn hfnum() -> u32 {
 
 /// Measure again with the headset's streams running: the loop services the
 /// controller and keeps the earpiece fed every 256 reads.
-fn streaming<H: Host>(host: &mut H, mut earphones: Earphones) {
-    let (microphone, earpiece) = match earphones.open(host, 48_000) {
-        Ok(isos) => isos,
-        Err(error) => {
-            error!("headset open: {error:?}");
-            earphones.release(host);
-            return;
-        }
-    };
-    let out_bytes =
-        earphones.frames_each_interval(48_000).1 as usize * earphones.earpiece.frame_bytes();
-    let mut packet = [0_u8; 1024];
-    let mut feed = |host: &mut H| {
-        let _ = host.service(|_| {});
-        while host.iso_room(earpiece) > 0 {
-            let Some(bytes) = packet.get_mut(..out_bytes) else {
-                break;
-            };
-            bytes.fill(0);
-            if !host.iso_write(earpiece, bytes) {
-                break;
-            }
-        }
-        while host.iso_read(microphone, &mut packet).is_some() {}
+fn streaming(host: &mut usb_host::Host<'static>, earphones: Earphones) {
+    let Some((earphones, streams)) = Streams::open(host, earphones, 48_000) else {
+        return;
     };
     info!("both streams running:");
     let mut calls = 0_u32;
     measure(|| {
         calls += 1;
         if calls.is_multiple_of(256) {
-            feed(host);
+            streams.feed(host);
         }
     });
     for variant in Variant::ALL {
-        sequence(variant, || feed(host));
+        sequence(variant, || {
+            streams.feed(host);
+        });
     }
     info!(
         "earpiece missed {}, microphone missed {}",
-        host.iso_missed(earpiece),
-        host.iso_missed(microphone)
+        host.iso_missed(streams.earpiece),
+        host.iso_missed(streams.microphone)
     );
     earphones.release(host);
 }

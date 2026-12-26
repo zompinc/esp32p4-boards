@@ -7,23 +7,14 @@
 #![no_main]
 
 use esp_backtrace as _;
-use esp_hal::{main, time::Instant};
+use esp_hal::main;
 use esp32p4_boards::usb_host;
-use esp32p4_boards::usb_host::PortEvent;
+use esp32p4_boards_firmware::{banner, each_device, host, init};
 use log::{error, info, warn};
 use usb_host_driver::{
     host::{Data, Host, Target, read_configuration},
     usb::{DEVICE, Setup},
 };
-
-#[cfg(all(feature = "nano", feature = "wt99p4c5-s1"))]
-compile_error!("pick one board feature, not both");
-#[cfg(feature = "nano")]
-use esp32p4_boards::nano::BOARD;
-#[cfg(feature = "wt99p4c5-s1")]
-use esp32p4_boards::wt99p4c5_s1::BOARD;
-#[cfg(not(any(feature = "nano", feature = "wt99p4c5-s1")))]
-compile_error!("pick a board: --features nano or --features wt99p4c5-s1");
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -45,39 +36,17 @@ const ADDRESS: u8 = 1;
 
 #[main]
 fn main() -> ! {
-    // esp-hal starts the ESP32-P4 at 100 MHz; USB streams need all 400.
-    let peripherals =
-        esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
+    let peripherals = init();
     esp_log::init_uart!(peripherals);
-    info!(
-        "usb-host-probe {} on {}",
-        env!("FIRMWARE_VERSION"),
-        BOARD.name
-    );
-
-    let mut host = match usb_host::start(peripherals.USB_HS, &POOL) {
-        Ok(host) => host,
-        Err(error) => panic!("bring-up failed: {error:?}"),
-    };
+    banner("usb-host-probe");
+    let mut host = host(peripherals.USB_HS, &POOL);
     for (name, offset) in BRING_UP {
         match usb_host::register(offset) {
             Some(value) => info!("{name} = {value:#010x}"),
             None => warn!("{name}: no register at {offset:#x}"),
         }
     }
-
-    let mut last = Instant::now();
-    loop {
-        match usb_host::poll_port(&mut host) {
-            PortEvent::Quiet => {}
-            PortEvent::Device(target) => probe(&mut host, target),
-            other => warn!("port: {other:?}"),
-        }
-        if last.elapsed().as_secs() >= 10 {
-            last = Instant::now();
-            info!("waiting");
-        }
-    }
+    each_device(&mut host, "a device", probe)
 }
 
 /// Address the device at `target` and read its descriptors.

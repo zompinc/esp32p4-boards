@@ -10,7 +10,8 @@
 
 use esp_backtrace as _;
 use esp_hal::{main, time::Instant};
-use esp32p4_boards::usb_host::{self, PortEvent};
+use esp32p4_boards::usb_host;
+use esp32p4_boards_firmware::{Streams, banner, each_device, host, init};
 use log::{error, info, warn};
 use usb_host_driver::{
     host::{Data, Host, Place, Target, read_configuration, set_configuration},
@@ -21,15 +22,6 @@ use usb_host_driver::{
     uac::Earphones,
     usb::{DeviceDescriptor, Setup, Speed},
 };
-
-#[cfg(all(feature = "nano", feature = "wt99p4c5-s1"))]
-compile_error!("pick one board feature, not both");
-#[cfg(feature = "nano")]
-use esp32p4_boards::nano::BOARD;
-#[cfg(feature = "wt99p4c5-s1")]
-use esp32p4_boards::wt99p4c5_s1::BOARD;
-#[cfg(not(any(feature = "nano", feature = "wt99p4c5-s1")))]
-compile_error!("pick a board: --features nano or --features wt99p4c5-s1");
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -42,42 +34,22 @@ const RATE: u32 = 48_000;
 
 #[main]
 fn main() -> ! {
-    // esp-hal starts the ESP32-P4 at 100 MHz; USB streams need all 400.
-    let peripherals =
-        esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
+    let peripherals = init();
     esp_log::init_uart!(peripherals);
-    info!(
-        "usb-hub-probe {} on {}",
-        env!("FIRMWARE_VERSION"),
-        BOARD.name
-    );
-    let mut host = match usb_host::start(peripherals.USB_HS, &POOL) {
-        Ok(host) => host,
-        Err(error) => panic!("bring-up failed: {error:?}"),
-    };
-    let mut last = Instant::now();
-    loop {
-        match usb_host::poll_port(&mut host) {
-            PortEvent::Quiet => {}
-            PortEvent::Device(target) => {
-                let mut walk = Walk {
-                    next_address: 1,
-                    earphones: None,
-                };
-                walk.device(&mut host, target, 0);
-                info!("walk done; {} addresses given", walk.next_address - 1);
-                if let Some(earphones) = walk.earphones {
-                    stream(&mut host, earphones);
-                }
-                info!("done; replug to run again");
-            }
-            other => warn!("port: {other:?}"),
+    banner("usb-hub-probe");
+    let mut host = host(peripherals.USB_HS, &POOL);
+    each_device(&mut host, "a device", |host, target| {
+        let mut walk = Walk {
+            next_address: 1,
+            earphones: None,
+        };
+        walk.device(host, target, 0);
+        info!("walk done; {} addresses given", walk.next_address - 1);
+        if let Some(earphones) = walk.earphones {
+            stream(host, earphones);
         }
-        if last.elapsed().as_secs() >= 10 {
-            last = Instant::now();
-            info!("waiting for a device");
-        }
-    }
+        info!("done; replug to run again");
+    })
 }
 
 /// What the walk has handed out and found.
@@ -227,46 +199,21 @@ fn reset_port<H: Host>(host: &mut H, hub: &Target, port: u8) -> Option<Speed> {
 }
 
 /// Stream the headset both ways for 10 s and log what moved.
-fn stream<H: Host>(host: &mut H, mut earphones: Earphones) {
-    let (microphone, earpiece) = match earphones.open(host, RATE) {
-        Ok(isos) => isos,
-        Err(error) => {
-            error!("headset open: {error:?}");
-            earphones.release(host);
-            return;
-        }
+fn stream(host: &mut usb_host::Host<'static>, earphones: Earphones) {
+    let Some((earphones, streams)) = Streams::open(host, earphones, RATE) else {
+        return;
     };
-    let out_bytes =
-        earphones.frames_each_interval(RATE).1 as usize * earphones.earpiece.frame_bytes();
-    let mut packet = [0_u8; 1024];
     let (mut written, mut read) = (0_u32, 0_u32);
     let begun = Instant::now();
     while begun.elapsed().as_secs() < 10 {
-        if let Err(error) = host.service(|_| {}) {
-            error!("service: {error:?}");
-            break;
-        }
-        for _ in 0..64 {
-            let Some(bytes) = packet.get_mut(..out_bytes) else {
-                break;
-            };
-            bytes.fill(0);
-            if host.iso_room(earpiece) == 0 || !host.iso_write(earpiece, bytes) {
-                break;
-            }
-            written += 1;
-        }
-        for _ in 0..64 {
-            if host.iso_read(microphone, &mut packet).is_none() {
-                break;
-            }
-            read += 1;
-        }
+        let (out, inn) = streams.feed(host);
+        written += out;
+        read += inn;
     }
     info!(
         "headset behind the hub, 10 s: earpiece {written} packets, missed {}; microphone {read} packets, missed {}",
-        host.iso_missed(earpiece),
-        host.iso_missed(microphone)
+        host.iso_missed(streams.earpiece),
+        host.iso_missed(streams.microphone)
     );
     earphones.release(host);
 }

@@ -8,21 +8,13 @@
 
 use esp_backtrace as _;
 use esp_hal::{main, time::Instant};
-use esp32p4_boards::usb_host::{self, PortEvent};
-use log::{error, info, warn};
+use esp32p4_boards::usb_host;
+use esp32p4_boards_firmware::{banner, each_device, host, init};
+use log::{error, info};
 use usb_host_driver::{
     host::{Data, Endpoint, Host, Target, read_configuration, set_configuration},
     usb::{Configuration, Setup},
 };
-
-#[cfg(all(feature = "nano", feature = "wt99p4c5-s1"))]
-compile_error!("pick one board feature, not both");
-#[cfg(feature = "nano")]
-use esp32p4_boards::nano::BOARD;
-#[cfg(feature = "wt99p4c5-s1")]
-use esp32p4_boards::wt99p4c5_s1::BOARD;
-#[cfg(not(any(feature = "nano", feature = "wt99p4c5-s1")))]
-compile_error!("pick a board: --features nano or --features wt99p4c5-s1");
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -37,30 +29,11 @@ const EVENTS: usize = 1024;
 
 #[main]
 fn main() -> ! {
-    let peripherals =
-        esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
+    let peripherals = init();
     esp_log::init_uart!(peripherals);
-    info!(
-        "usb-keyboard-probe {} on {}",
-        env!("FIRMWARE_VERSION"),
-        BOARD.name
-    );
-    let mut host = match usb_host::start(peripherals.USB_HS, &POOL) {
-        Ok(host) => host,
-        Err(error) => panic!("bring-up failed: {error:?}"),
-    };
-    let mut last = Instant::now();
-    loop {
-        match usb_host::poll_port(&mut host) {
-            PortEvent::Quiet => {}
-            PortEvent::Device(target) => run(&mut host, target),
-            other => warn!("port: {other:?}"),
-        }
-        if last.elapsed().as_secs() >= 10 {
-            last = Instant::now();
-            info!("waiting for a keyboard");
-        }
-    }
+    banner("usb-keyboard-probe");
+    let mut host = host(peripherals.USB_HS, &POOL);
+    each_device(&mut host, "a keyboard", run)
 }
 
 /// One key going down or up, and when.
