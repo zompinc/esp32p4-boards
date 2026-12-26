@@ -23,8 +23,9 @@ pub(crate) fn lines_in(
     Some(start..stop)
 }
 
-/// Internal RAM, as the processor reaches it through its cache.
-pub(crate) const INTERNAL_RAM: Range<usize> = 0x4FF0_0000..0x4FFC_0000;
+/// Internal RAM, as the processor reaches it through its cache: esp-hal's
+/// DRAM, whose cache it maintains.
+pub(crate) const INTERNAL_RAM: Range<usize> = 0x4FF4_0000..0x4FFC_0000;
 /// Where the processor maps PSRAM.
 pub(crate) const PSRAM: Range<usize> = 0x4800_0000..0x4C00_0000;
 /// The L1 data cache's line, over internal RAM.
@@ -107,7 +108,8 @@ mod tests {
     fn a_pool_anywhere_else_is_refused() {
         // The uncached alias of internal RAM.
         assert_eq!(pool_line(0x8FF4_0000, PAGE), None);
-        // TCM, and LP RAM.
+        // Internal RAM below esp-hal's DRAM, TCM, and LP RAM.
+        assert_eq!(pool_line(0x4FF0_0000, PAGE), None);
         assert_eq!(pool_line(0x3010_0000, PAGE), None);
         assert_eq!(pool_line(0x5010_8000, PAGE), None);
         // Running off the end of internal RAM, or of PSRAM.
