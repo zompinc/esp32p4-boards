@@ -30,12 +30,12 @@ cargo test -p esp32p4-boards --lib --target x86_64-unknown-linux-gnu
 
 ## Running
 
-[docs/bench.md](docs/bench.md) has how the boards connect to the PC and how to flash a program. The programs print their version on the console first; `hello` then prints its uptime once a second. `usb-host-probe` brings the high-speed port up as a host, prints the registers it set, and reads the descriptors of each device plugged into it. `usb-webcam-probe` streams a UVC webcam on that port, MJPEG at 640x480 and then 1920x1080, and reports each second the frames that arrived whole; 1080p needs its buffers in PSRAM (`--features nano,psram-pool`). `usb-headset-probe` drives a USB headset there: a 1 kHz tone to its earpiece and its microphone's level, for 30 s.
+[docs/bench.md](docs/bench.md) has how the boards connect to the PC and how to flash a program. The programs print their version on the console first; `hello` then prints its uptime once a second. `usb-host-probe` brings the high-speed port up as a host, prints the registers it set, and reads the descriptors of each device plugged into it. `usb-webcam-probe` streams a UVC webcam on that port, MJPEG at 640x480 and then 1920x1080, and reports each second the frames that arrived whole; 1080p needs its buffers in PSRAM (`--features nano,psram-pool`). `usb-headset-probe` drives a USB headset there: a 1 kHz tone to its earpiece and its microphone's level, for 30 s. `usb-hub-probe` walks a tree of hubs on that port, addresses every device and streams a headset found behind them. `usb-keyboard-probe` reads a full-speed boot keyboard's key presses for 60 s. `usb-hfnum-probe` checks the controller's frame number register for reads that jump ahead. `memory-cost` times a cache line's writeback and invalidate, and word accesses to cached and uncached RAM.
 
 ## Layout
 
 - `src/`: the library, one module per board, and `usb_host` for the `usb-host` feature.
-- `firmware/`: programs that run on the boards. They take their version from git (`version.json`, read by `firmware/build.rs`).
+- `firmware/`: programs that run on the boards, and what they share (`firmware/src/lib.rs`). They take their version from git (`version.json`, read by `firmware/build.rs`).
 
 ## License
 

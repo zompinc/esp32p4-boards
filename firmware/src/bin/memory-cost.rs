@@ -5,7 +5,7 @@
 
 #![no_std]
 #![no_main]
-#![allow(unsafe_code, reason = "volatile accesses to the statics being timed")]
+#![expect(unsafe_code, reason = "volatile accesses to the statics being timed")]
 
 use core::cell::UnsafeCell;
 

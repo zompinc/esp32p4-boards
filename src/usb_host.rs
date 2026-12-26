@@ -21,7 +21,7 @@
 //! Each page is 4 KiB and 4 KiB aligned, as the driver checks. The regions
 //! need not touch: no buffer crosses a page.
 
-#![allow(unsafe_code, reason = "registers, and memory the controller shares")]
+#![expect(unsafe_code, reason = "registers, and memory the controller shares")]
 
 use core::cell::UnsafeCell;
 use core::ops::Range;
