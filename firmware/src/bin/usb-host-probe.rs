@@ -41,7 +41,7 @@ fn main() -> ! {
     banner("usb-host-probe");
     let mut host = host(peripherals.USB_HS, &POOL);
     for (name, offset) in BRING_UP {
-        match usb_host::register(offset) {
+        match usb_host::register(&host, offset) {
             Some(value) => info!("{name} = {value:#010x}"),
             None => warn!("{name}: no register at {offset:#x}"),
         }

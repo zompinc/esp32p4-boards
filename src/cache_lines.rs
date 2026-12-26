@@ -37,11 +37,17 @@ pub(crate) const PSRAM_CACHE_LINE: usize = 128;
 /// controller can be given it: cached internal RAM or PSRAM, where the
 /// processor's address is the controller's too.
 pub(crate) fn pool_line(address: usize, len: usize) -> Option<usize> {
-    let _ = len;
-    if PSRAM.contains(&address) {
+    if len == 0 {
+        return Some(CACHE_LINE);
+    }
+    let end = address.checked_add(len)?;
+    let within = |memory: &Range<usize>| memory.start <= address && end <= memory.end;
+    if within(&INTERNAL_RAM) {
+        Some(CACHE_LINE)
+    } else if within(&PSRAM) {
         Some(PSRAM_CACHE_LINE)
     } else {
-        Some(CACHE_LINE)
+        None
     }
 }
 

@@ -34,7 +34,7 @@ use esp_hal::time::Instant;
 use esp_hal::usb::otg::Usb;
 use usb_host::dwc2;
 
-use crate::cache_lines::lines_in;
+use crate::cache_lines::{CACHE_LINE, PSRAM, lines_in, pool_line};
 use usb_host::host::{Error as HostError, Host as HostTrait, Place, RootReset, Target};
 use usb_host::{Clock as HostClock, Dma, Parts, Registers as HostRegisters};
 
@@ -44,13 +44,6 @@ const REGISTER_BYTES: u32 = 0x1000;
 const USB_UTMI: usize = 0x5009_C000;
 /// How far above physical RAM the processor's uncached alias of it is.
 const UNCACHED_ALIAS: usize = 0x4000_0000;
-/// The L1 data cache's line, over internal RAM.
-const CACHE_LINE: usize = 64;
-/// The line over PSRAM, which the L2 cache backs. Its line is 64 or 128
-/// bytes as configured; esp-hal assumes 128, and refuses less.
-const PSRAM_CACHE_LINE: usize = 128;
-/// Where the processor maps PSRAM.
-const PSRAM: core::ops::Range<usize> = 0x4800_0000..0x4C00_0000;
 /// The driver's page, which no buffer crosses.
 pub const PAGE_BYTES: usize = 4096;
 const BUFFER_BYTES: usize = dwc2::BASE_AREA_BYTES - dwc2::DESCRIPTOR_BYTES;
@@ -96,16 +89,20 @@ impl Default for Page {
 unsafe impl bytemuck::Zeroable for Page {}
 
 /// Up to `pages` of PSRAM, as a pool for [`parts`]; fewer if PSRAM is
-/// smaller, none if it did not start. Takes `psram`, so nothing else uses
-/// the memory.
+/// smaller, none if it did not start.
 ///
-/// Whether the controller reaches PSRAM is for a bench run to show.
+/// # Safety
+///
+/// Nothing else may use that PSRAM, ever: not esp-alloc's
+/// `psram_allocator!`, which registers the same memory through a borrow of
+/// `psram`, nor any other pointer from `psram.raw_parts()`. The controller
+/// writes whatever a USB device sends into the pool.
 #[must_use]
 #[expect(
     clippy::needless_pass_by_value,
-    reason = "taking `psram` is what keeps the memory to the pool"
+    reason = "taking `psram` keeps safe code from borrowing it again"
 )]
-pub fn psram_pool(psram: Psram, pages: usize) -> &'static [Page] {
+pub unsafe fn psram_pool(psram: Psram, pages: usize) -> &'static [Page] {
     let (start, len) = psram.raw_parts();
     let first = (start as usize).next_multiple_of(PAGE_BYTES);
     let room = (start as usize + len).saturating_sub(first) / PAGE_BYTES;
@@ -113,8 +110,8 @@ pub fn psram_pool(psram: Psram, pages: usize) -> &'static [Page] {
         return &[];
     }
     // SAFETY: `first` lies in mapped PSRAM, page-aligned, with `room`
-    // pages after it. `psram`, the one handle to that memory, ends here, so
-    // no one else hands it out. Any bytes are a valid `Page`, whose bytes are `UnsafeCell`s.
+    // pages after it, which the caller promises no one else uses. Any
+    // bytes are a valid `Page`, whose bytes are `UnsafeCell`s.
     unsafe { core::slice::from_raw_parts(first as *const Page, pages.min(room)) }
 }
 
@@ -172,15 +169,6 @@ struct Region {
     line: usize,
 }
 
-/// The cache line over memory at `base`.
-fn line_at(base: *const u8) -> usize {
-    if PSRAM.contains(&(base as usize)) {
-        PSRAM_CACHE_LINE
-    } else {
-        CACHE_LINE
-    }
-}
-
 impl Memory {
     fn regions(&self) -> [Region; 3] {
         [
@@ -200,7 +188,9 @@ impl Memory {
                 offset: dwc2::BASE_AREA_BYTES,
                 len: self.len() - dwc2::BASE_AREA_BYTES,
                 base: self.pool.as_ptr().cast_mut().cast(),
-                line: line_at(self.pool.as_ptr().cast()),
+                // `parts` took only a pool `pool_line` accepts.
+                line: pool_line(self.pool.as_ptr() as usize, size_of_val(self.pool))
+                    .unwrap_or(CACHE_LINE),
             },
         ]
     }
@@ -246,7 +236,11 @@ impl Memory {
             // SAFETY: `start..stop` lies inside the region, whose bytes are
             // `UnsafeCell`s: the controller may write them meanwhile.
             let lines = unsafe { core::slice::from_raw_parts(base.add(start), stop - start) };
-            DmaAlignedRef::new(lines).ok()
+            let lines = DmaAlignedRef::new(lines).ok();
+            // `parts` took memory esp-hal maintains; anything else would
+            // leave stale lines behind the controller's back.
+            debug_assert!(lines.is_some(), "esp-hal refused a cache range");
+            lines
         })
     }
 }
@@ -359,13 +353,21 @@ impl HostClock for Clock {
     }
 }
 
-/// The controller's register at `offset`, read beside the driver: for a
-/// program that checks what the driver set. `None` past the registers or
-/// off a word.
+/// `GRXSTSR` and `GRXSTSP`: the receive status, which a read of the
+/// second pops.
+const RECEIVE_STATUS: [u32; 2] = [0x01C, 0x020];
+
+/// The controller's register at `offset`, read beside the driver `_host`:
+/// for a program that checks what the driver set. `None` past the
+/// registers, off a word, or for the receive status, which reading changes.
 #[must_use]
-pub fn register(offset: u32) -> Option<u32> {
-    // SAFETY: an aligned register of the controller. Reading changes none
-    // of them: none clears on read.
+pub fn register(_host: &Host<'_>, offset: u32) -> Option<u32> {
+    if RECEIVE_STATUS.contains(&offset) {
+        return None;
+    }
+    // SAFETY: an aligned register of the controller, clocked while `_host`
+    // lives. Reading it changes nothing: the one register whose read pops
+    // a FIFO is refused above.
     Registers::at(offset).map(|at| unsafe { at.read_volatile() })
 }
 
@@ -381,6 +383,9 @@ pub type Host<'d> = dwc2::Controller<Registers<'d>, Memory, Clock>;
 pub enum StartError {
     /// The controller's memory was handed out already.
     Taken,
+    /// The pool is not in internal RAM or PSRAM, where the controller
+    /// reaches it at the processor's address.
+    Pool,
     /// The driver's bring-up failed.
     Driver(dwc2::Error),
 }
@@ -390,10 +395,9 @@ pub enum StartError {
 ///
 /// # Errors
 ///
-/// [`StartError::Taken`] the second time, and what the driver's bring-up
-/// found.
+/// As [`parts`], and what the driver's bring-up found.
 pub fn start<'d>(usb: USB_HS<'d>, pool: &'static [Page]) -> Result<Host<'d>, StartError> {
-    let parts = parts(usb, pool).ok_or(StartError::Taken)?;
+    let parts = parts(usb, pool)?;
     dwc2::Controller::start(parts).map_err(|(error, _)| StartError::Driver(error))
 }
 
@@ -440,21 +444,31 @@ pub fn poll_port<H: HostTrait>(host: &mut H) -> PortEvent {
 }
 
 /// Switch the high-speed controller's PHY to host mode and hand back what
-/// the driver is built from; `None` the second time, as there is one area.
+/// the driver is built from.
 ///
 /// `pool` is the isochronous endpoints' buffers, past
 /// [`dwc2::BASE_AREA_BYTES`]: none for control and interrupt pipes alone, 64
 /// pages for one endpoint of 1024 bytes a microframe, 128 for 3x1024, and
-/// past [`dwc2::AREA_BYTES`] unused.
-pub fn parts<'d>(usb: USB_HS<'d>, pool: &'static [Page]) -> Option<HostParts<'d>> {
+/// past [`dwc2::AREA_BYTES`] unused. Its cache lines are written back
+/// here, so none left dirty by the program's start-up lands on what the
+/// controller writes later.
+///
+/// # Errors
+///
+/// [`StartError::Taken`] the second time, as there is one area, and
+/// [`StartError::Pool`] for a pool anywhere but internal RAM or PSRAM.
+pub fn parts<'d>(usb: USB_HS<'d>, pool: &'static [Page]) -> Result<HostParts<'d>, StartError> {
+    pool_line(pool.as_ptr() as usize, size_of_val(pool)).ok_or(StartError::Pool)?;
     if TAKEN.swap(true, Ordering::AcqRel) {
-        return None;
+        return Err(StartError::Taken);
     }
+    let memory = Memory { pool };
+    memory.flush(dwc2::BASE_AREA_BYTES, memory.len() - dwc2::BASE_AREA_BYTES);
     let usb = Usb::new_hs(usb);
     host_mode_phy();
-    Some(Parts {
+    Ok(Parts {
         registers: Registers { _usb: usb },
-        memory: Memory { pool },
+        memory,
         clock: Clock,
     })
 }

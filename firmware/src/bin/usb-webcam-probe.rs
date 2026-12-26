@@ -45,10 +45,14 @@ fn main() -> ! {
     esp_log::init_uart!(peripherals);
     banner("usb-webcam-probe");
     #[cfg(feature = "psram-pool")]
-    let pool = usb_host::psram_pool(
-        esp_hal::psram::Psram::new(peripherals.PSRAM, esp_hal::psram::PsramConfig::default()),
-        128,
-    );
+    #[expect(unsafe_code, reason = "the PSRAM pool's promise")]
+    // SAFETY: this program uses PSRAM for nothing else: no allocator.
+    let pool = unsafe {
+        usb_host::psram_pool(
+            esp_hal::psram::Psram::new(peripherals.PSRAM, esp_hal::psram::PsramConfig::default()),
+            128,
+        )
+    };
     #[cfg(not(feature = "psram-pool"))]
     let pool = &POOL;
     info!(
