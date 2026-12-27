@@ -7,15 +7,7 @@
 
 use esp_backtrace as _;
 use esp_hal::{main, time::Instant};
-
-#[cfg(all(feature = "nano", feature = "wt99p4c5-s1"))]
-compile_error!("pick one board feature, not both");
-#[cfg(feature = "nano")]
-use esp32p4_boards::nano::BOARD;
-#[cfg(feature = "wt99p4c5-s1")]
-use esp32p4_boards::wt99p4c5_s1::BOARD;
-#[cfg(not(any(feature = "nano", feature = "wt99p4c5-s1")))]
-compile_error!("pick a board: --features nano or --features wt99p4c5-s1");
+use esp32p4_boards_firmware::banner;
 
 // The application descriptor ESP-IDF's bootloader checks before it starts the
 // program.
@@ -28,7 +20,7 @@ fn main() -> ! {
     // USB-to-serial bridge.
     esp_log::init_uart!(peripherals);
 
-    log::info!("hello {} on {}", env!("FIRMWARE_VERSION"), BOARD.name);
+    banner("hello");
 
     let start = Instant::now();
     loop {

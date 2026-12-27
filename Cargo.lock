@@ -838,11 +838,17 @@ dependencies = [
 [[package]]
 name = "esp32p4-boards"
 version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "esp-hal",
+ "usb-host",
+]
 
 [[package]]
 name = "esp32p4-boards-firmware"
 version = "0.0.0"
 dependencies = [
+ "bytemuck",
  "esp-backtrace",
  "esp-bootloader-esp-idf",
  "esp-hal",
@@ -850,6 +856,7 @@ dependencies = [
  "esp32p4-boards",
  "log",
  "nerdbank-gitversioning",
+ "usb-host",
 ]
 
 [[package]]
@@ -1728,6 +1735,11 @@ name = "unsafe-libyaml"
 version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
+
+[[package]]
+name = "usb-host"
+version = "0.1.0"
+source = "git+https://github.com/zompinc/usb-drivers?rev=b4b1640#b4b16406b39b69f496360966f9a1563aa2e5ad82"
 
 [[package]]
 name = "vcell"

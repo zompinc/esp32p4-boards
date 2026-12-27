@@ -11,6 +11,16 @@ How the boards are wired to the PC, how to flash them and how to reset them. The
 
 Find a board's serial port by its bridge's USB ID and serial number, not by the order ports appear.
 
+## Running a program
+
+`scripts/run.ps1` builds a program for a board, flashes it, resets the board and logs its console, keeping the bench's busy file while it runs:
+
+```sh
+pwsh scripts/run.ps1 -Board nano -Program usb-webcam-probe -Seconds 90
+```
+
+It finds the port by the bridge's USB ID; `-Serial` picks among several, `-Port` names one. The steps it takes by hand are below.
+
 ## Flashing
 
 Both boards boot ESP-IDF's second-stage bootloader, which starts the app at `0x10000`. The chips here are revision v3.2: ESP-IDF v5.5.1's bootloader does not boot them (it loops on a watchdog reset), and v5.5.7 does. Keep a bootloader from v5.5.7 or later on the board, and write only the program:

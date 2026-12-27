@@ -11,6 +11,21 @@ categories = ["embedded", "no-std", "hardware-support"]
 # Not on crates.io until the API settles.
 publish = false
 
+[dependencies]
+# The chip's drivers, for the `usb-host` glue. Its register blocks and cache
+# operations are behind `unstable`.
+esp-hal = { version = "1.3", features = ["esp32p4", "unstable"], optional = true }
+# usb-drivers' host stack (not on crates.io, so a pinned commit), with its
+# DWC2 driver with isochronous endpoints.
+usb-host = { git = "https://github.com/zompinc/usb-drivers", rev = "b4b1640", default-features = false, features = ["dwc2"], optional = true }
+
+# esp-hal asks a zero-filled RAM static to be `Zeroable`.
+bytemuck = { version = "1.25", optional = true }
+
+[features]
+# The high-speed OTG controller as a host for usb-drivers' `usb_host::dwc2`.
+usb-host = ["dep:esp-hal", "dep:usb-host", "dep:bytemuck"]
+
 [lints]
 workspace = true
 

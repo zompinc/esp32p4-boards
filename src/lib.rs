@@ -12,7 +12,11 @@
 
 #![no_std]
 
+#[cfg(any(test, feature = "usb-host"))]
+mod cache_lines;
 pub mod nano;
+#[cfg(feature = "usb-host")]
+pub mod usb_host;
 pub mod wt99p4c5_s1;
 
 /// What a board wires where, by GPIO number.
