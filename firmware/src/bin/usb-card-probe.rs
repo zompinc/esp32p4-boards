@@ -1,5 +1,5 @@
 //! Plays a tone through a full-speed USB Audio sound card behind a
-//! high-speed hub, 30 s at 48 kHz and then 30 s at 44.1 kHz, with
+//! high-speed hub, 5 s at 48 kHz and then 5 s at 44.1 kHz, with
 //! usb-drivers' DWC2 driver in buffer DMA mode: its isochronous OUT packets
 //! go through the hub's translator as split transactions. Only the card's
 //! playback is opened, since buffer DMA mode has no isochronous IN yet.
@@ -28,7 +28,7 @@ esp_bootloader_esp_idf::esp_app_desc!();
 
 /// The rates played, one after the other.
 const RATES: [u32; 2] = [48_000, 44_100];
-const SECONDS: usize = 30;
+const SECONDS: usize = 5;
 /// A full-speed endpoint's packets each second.
 const PACKETS_A_SECOND: u64 = 1000;
 /// The most bytes one packet carries.
