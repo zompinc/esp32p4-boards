@@ -31,6 +31,8 @@ esp_bootloader_esp_idf::esp_app_desc!();
 /// A headset's two small endpoints take 8 pages each.
 static POOL: [usb_host::Page; 16] = [const { usb_host::Page::new() }; 16];
 
+/// The hub port feature that enables a port; clearing it disables the port.
+const PORT_ENABLE: u16 = 1;
 /// Hubs below the root port, as a route string holds them.
 const MOST_TIERS: u32 = 5;
 const RATE: u32 = 48_000;
@@ -64,8 +66,28 @@ struct Walk {
 impl Walk {
     /// The device `open` gave at `target`, still at address 0, `tier` hubs
     /// below the root port.
-    fn device<H: Host>(&mut self, host: &mut H, target: Target, tier: u32) {
+    /// Whether it answered: one that did not is left at address 0, and its
+    /// port must be disabled before the next is reset.
+    fn device<H: Host>(&mut self, host: &mut H, mut target: Target, tier: u32) -> bool {
+        // The first 8 bytes give the control endpoint's packet size: asking
+        // for all 18 in packets smaller than the device's would babble.
         let mut bytes = [0_u8; 18];
+        let head = host.control(
+            &target,
+            &Setup::get_descriptor(1, 0, 0, 8),
+            Data::In(&mut bytes[..8]),
+        );
+        match bytes[7] {
+            8 | 16 | 32 | 64 if head.is_ok() => target.max_packet = u16::from(bytes[7]),
+            _ => {
+                error!(
+                    "{}: first 8 bytes: {head:?} {:02x?}",
+                    Path(&target),
+                    &bytes[..8]
+                );
+                return false;
+            }
+        }
         let read = host.control(
             &target,
             &Setup::get_descriptor(1, 0, 0, 18),
@@ -73,15 +95,16 @@ impl Walk {
         );
         let Some(device) = read.ok().and_then(|_| DeviceDescriptor::parse(&bytes)) else {
             error!("{}: device descriptor: {read:?}", Path(&target));
-            return;
+            return false;
         };
         info!(
-            "{}: {:04x}:{:04x}, {:?} speed, class {:#04x}",
+            "{}: {:04x}:{:04x}, {:?} speed, class {:#04x}, control packets {}",
             Path(&target),
             device.vendor,
             device.product,
             target.speed,
-            device.class
+            device.class,
+            target.max_packet
         );
         let address = self.next_address;
         self.next_address += 1;
@@ -105,6 +128,7 @@ impl Walk {
                 error!("{}: address: {error:?}", Path(&target));
             }
         }
+        true
     }
 
     /// Configure the hub at `target`, then reset and walk each port that has
@@ -157,12 +181,19 @@ impl Walk {
                 speed,
                 translator,
             };
-            match host.open(&place) {
+            let answered = match host.open(&place) {
                 Ok(child) => self.device(host, child, tier + 1),
-                Err(error) => info!(
-                    "route {:#x}: {speed:?} speed device, open: {error:?}",
-                    place.route
-                ),
+                Err(error) => {
+                    info!(
+                        "route {:#x}: {speed:?} speed device, open: {error:?}",
+                        place.route
+                    );
+                    false
+                }
+            };
+            if !answered {
+                // Off the bus, so it can't answer at address 0 for the next.
+                let _ = host.control(&target, &clear_port_feature(port, PORT_ENABLE), Data::None);
             }
         }
     }
