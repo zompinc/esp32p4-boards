@@ -1739,7 +1739,7 @@ checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 [[package]]
 name = "usb-host"
 version = "0.1.0"
-source = "git+https://github.com/zompinc/usb-drivers?rev=5d5a061#5d5a06149567d1da2be9de6cad4e98c8b501365a"
+source = "git+https://github.com/zompinc/usb-drivers?rev=2667a52#2667a520742b1f74656754c70e0c3c6a4da9b135"
 
 [[package]]
 name = "vcell"
