@@ -27,7 +27,7 @@ log = "0.4"
 bytemuck = "1.25"
 # usb-drivers' host stack, which `usb-host-probe` drives: the same pinned
 # commit as esp32p4-boards' own, renamed beside its `usb_host` module.
-usb-host-driver = { package = "usb-host", git = "https://github.com/zompinc/usb-drivers", rev = "b4b1640", default-features = false, features = ["dwc2"] }
+usb-host-driver = { package = "usb-host", git = "https://github.com/zompinc/usb-drivers", rev = "9e90e5e", default-features = false, features = ["dwc2"] }
 
 [build-dependencies]
 # Version from git, as Nerdbank.GitVersioning does for .NET. In beta, so
@@ -43,3 +43,7 @@ nano = []
 wt99p4c5-s1 = []
 # `usb-webcam-probe`: the isochronous pool in PSRAM, for 1080p.
 psram-pool = []
+# The controller in buffer DMA mode, which reaches full- and low-speed
+# devices behind a high-speed hub (split transactions), but has no
+# isochronous endpoints yet.
+buffer-dma = []

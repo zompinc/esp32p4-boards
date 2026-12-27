@@ -1,9 +1,12 @@
 //! Walks a tree of USB hubs on the high-speed port with usb-drivers' DWC2
 //! driver: powers and resets each hub's ports, gives each device an address
 //! and logs what it is. A full- or low-speed device behind a high-speed hub
-//! needs split transactions, which the driver does not do: its `open` is
-//! logged as refused. A USB Audio headset found on the way then streams for
-//! 10 s, to show the bus still works.
+//! needs split transactions, which only buffer DMA mode does (the
+//! `buffer-dma` feature); in descriptor DMA mode its `open` is logged as
+//! refused. In descriptor DMA mode a USB Audio headset found on the way
+//! then streams for 10 s, to show the bus still works. In buffer DMA mode,
+//! which has no isochronous endpoints, each device's configuration is read
+//! whole instead, and a boot keyboard's keys are logged for 60 s.
 
 #![no_std]
 #![no_main]
@@ -11,7 +14,7 @@
 use esp_backtrace as _;
 use esp_hal::{main, time::Instant};
 use esp32p4_boards::usb_host;
-use esp32p4_boards_firmware::{Streams, banner, each_device, host, init};
+use esp32p4_boards_firmware::{Streams, banner, each_device, host, init, keyboard};
 use log::{error, info, warn};
 use usb_host_driver::{
     host::{Data, Host, Place, Target, read_configuration, set_configuration},
@@ -84,6 +87,10 @@ impl Walk {
         self.next_address += 1;
         if device.class == 9 {
             self.hub(host, target, address, tier);
+        } else if cfg!(feature = "buffer-dma") {
+            // No isochronous endpoints in this mode: read the device's
+            // configuration, and its keys if it is a keyboard.
+            keyboard::run(host, target, address);
         } else if self.earphones.is_none() {
             match Earphones::enumerate(host, target, address) {
                 Ok(earphones) => {

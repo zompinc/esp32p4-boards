@@ -4,10 +4,12 @@
 
 #![no_std]
 
+pub mod keyboard;
+
 use esp_hal::{peripherals::Peripherals, time::Instant};
 use esp32p4_boards::usb_host::{self, Host, Page, PortEvent};
 use log::{error, info, warn};
-use usb_host_driver::{host::Target, uac::Earphones};
+use usb_host_driver::{dwc2::Mode, host::Target, uac::Earphones};
 
 #[cfg(all(feature = "nano", feature = "wt99p4c5-s1"))]
 compile_error!("pick one board feature, not both");
@@ -31,6 +33,14 @@ pub fn banner(program: &str) {
     info!("{program} {} on {}", env!("FIRMWARE_VERSION"), BOARD.name);
 }
 
+/// The controller's mode: buffer DMA with the `buffer-dma` feature, for
+/// devices behind a hub's translator, else descriptor DMA.
+const MODE: Mode = if cfg!(feature = "buffer-dma") {
+    Mode::Buffer
+} else {
+    Mode::Descriptor
+};
+
 /// The high-speed controller as a host, with `pool` for isochronous
 /// buffers.
 ///
@@ -38,7 +48,8 @@ pub fn banner(program: &str) {
 ///
 /// When the bring-up fails: nothing else is worth doing then.
 pub fn host(usb: esp_hal::peripherals::USB_HS<'static>, pool: &'static [Page]) -> Host<'static> {
-    match usb_host::start(usb, pool) {
+    info!("controller in {MODE:?} DMA mode");
+    match usb_host::start_in(usb, pool, MODE) {
         Ok(host) => host,
         Err(error) => panic!("bring-up failed: {error:?}"),
     }

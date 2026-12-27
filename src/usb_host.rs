@@ -397,8 +397,23 @@ pub enum StartError {
 ///
 /// As [`parts`], and what the driver's bring-up found.
 pub fn start<'d>(usb: USB_HS<'d>, pool: &'static [Page]) -> Result<Host<'d>, StartError> {
+    start_in(usb, pool, dwc2::Mode::Descriptor)
+}
+
+/// [`start`], with the controller in `mode`. Buffer DMA reaches full- and
+/// low-speed devices behind a high-speed hub, but has no isochronous
+/// endpoints yet.
+///
+/// # Errors
+///
+/// As [`start`].
+pub fn start_in<'d>(
+    usb: USB_HS<'d>,
+    pool: &'static [Page],
+    mode: dwc2::Mode,
+) -> Result<Host<'d>, StartError> {
     let parts = parts(usb, pool)?;
-    dwc2::Controller::start(parts).map_err(|(error, _)| StartError::Driver(error))
+    dwc2::Controller::start_in(parts, mode).map_err(|(error, _)| StartError::Driver(error))
 }
 
 /// What [`poll_port`] found on the root port.
