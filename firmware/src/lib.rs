@@ -5,6 +5,8 @@
 #![no_std]
 
 pub mod keyboard;
+pub mod tone;
+pub mod walk;
 
 use esp_hal::{peripherals::Peripherals, time::Instant};
 use esp32p4_boards::usb_host::{self, Host, Page, PortEvent};
@@ -48,8 +50,21 @@ const MODE: Mode = if cfg!(feature = "buffer-dma") {
 ///
 /// When the bring-up fails: nothing else is worth doing then.
 pub fn host(usb: esp_hal::peripherals::USB_HS<'static>, pool: &'static [Page]) -> Host<'static> {
-    info!("controller in {MODE:?} DMA mode");
-    match usb_host::start_in(usb, pool, MODE) {
+    host_in(usb, pool, MODE)
+}
+
+/// [`host`], with the controller in `mode` whatever the features say.
+///
+/// # Panics
+///
+/// As [`host`].
+pub fn host_in(
+    usb: esp_hal::peripherals::USB_HS<'static>,
+    pool: &'static [Page],
+    mode: Mode,
+) -> Host<'static> {
+    info!("controller in {mode:?} DMA mode");
+    match usb_host::start_in(usb, pool, mode) {
         Ok(host) => host,
         Err(error) => panic!("bring-up failed: {error:?}"),
     }
