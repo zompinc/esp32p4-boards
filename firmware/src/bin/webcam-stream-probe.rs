@@ -6,25 +6,29 @@
 //! code is new each start and only the console shows it, so that the camera
 //! is not open to all of the network. The stream itself is not encrypted.
 //!
-//! The newest whole frame goes next: one that ends before the last was
-//! taken replaces it. The log says how it went once the client leaves, since
+//! The camera has the second core to itself, and the network the first. The
+//! newest whole frame goes next: one that ends before the last was taken
+//! replaces it. The log says how it went once the client leaves, since
 //! a line takes the console 13 ms with interrupts off, most of the
 //! isochronous queue. The queue and the frames are in PSRAM.
 
 #![no_std]
 #![no_main]
 
-use core::cell::Cell;
 use core::fmt::Write;
+use core::sync::atomic::{AtomicU16, Ordering};
 
 use embassy_executor::Spawner;
-use embassy_futures::{join::join, yield_now};
 use embassy_net::{Stack, tcp::TcpSocket};
+use embassy_sync::{
+    blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, signal::Signal,
+};
 use embassy_time::{Duration, Instant, with_timeout};
 use esp_backtrace as _;
 use esp_hal::{
     psram::{Psram, PsramConfig},
     rng::Rng,
+    system::Stack as CoreStack,
     timer::timg::TimerGroup,
 };
 use esp32p4_boards::usb_host::{self, PAGE_BYTES, Page, PortEvent};
@@ -52,9 +56,6 @@ const FRAMES: usize = 3;
 const PACKET_BYTES: usize = 3 * 1024;
 /// A JPEG's first two bytes.
 const JPEG_START: [u8; 2] = [0xFF, 0xD8];
-/// Packets read before the network has its turn: 2 ms of them.
-const BATCH: usize = 16;
-
 static RX: ConstStaticCell<[u8; 2048]> = ConstStaticCell::new([0; 2048]);
 static TX: ConstStaticCell<[u8; 32 * 1024]> = ConstStaticCell::new([0; 32 * 1024]);
 
@@ -78,43 +79,23 @@ struct Tally {
     missed: u32,
 }
 
-/// What the camera's side and the network's share. Both run on one
-/// executor, in turns.
-#[derive(Default)]
-struct Shared {
-    /// The size the client asked for, while there is one.
-    wanted: Cell<Option<(u16, u16)>>,
-    /// Whether the camera's side is at it.
-    streaming: Cell<bool>,
-    /// The newest whole frame, until it is sent.
-    ready: Cell<Option<Frame>>,
-    /// A frame's memory that nobody uses.
-    free: [Cell<Option<Frame>>; FRAMES],
-    tally: Cell<Tally>,
-}
+// What the two cores share.
 
-impl Shared {
-    fn give_back(&self, frame: Frame) {
-        // There is a place for each.
-        if let Some(place) = self.free.iter().find(|place| {
-            let held = place.take();
-            let empty = held.is_none();
-            place.set(held);
-            empty
-        }) {
-            place.set(Some(frame));
-        }
-    }
+/// The height of the frames the client wants; 0 while there is no client.
+static WANTED: AtomicU16 = AtomicU16::new(0);
+/// The newest whole frame, until it is sent.
+static READY: Signal<CriticalSectionRawMutex, Frame> = Signal::new();
+/// Frames whose memory nobody uses.
+static FREE: Channel<CriticalSectionRawMutex, Frame, FRAMES> = Channel::new();
+/// The camera's side stopped, and what its stream came to.
+static DONE: Signal<CriticalSectionRawMutex, Tally> = Signal::new();
 
-    fn take_free(&self) -> Option<Frame> {
-        self.free.iter().find_map(Cell::take)
-    }
+static CAMERA_STACK: ConstStaticCell<CoreStack<{ 32 * 1024 }>> =
+    ConstStaticCell::new(CoreStack::new());
 
-    fn count(&self, change: impl FnOnce(&mut Tally)) {
-        let mut tally = self.tally.get();
-        change(&mut tally);
-        self.tally.set(tally);
-    }
+fn give_back(frame: Frame) {
+    // There is room for each.
+    FREE.try_send(frame).ok();
 }
 
 #[esp_rtos::main]
@@ -135,20 +116,22 @@ async fn main(spawner: Spawner) {
     let Some((pool, frames)) = pages.split_at_checked(POOL_PAGES) else {
         panic!("PSRAM: only {} pages", pages.len());
     };
-    let shared = Shared::default();
     for pages in frames.as_chunks::<FRAME_PAGES>().0 {
-        shared.give_back(Frame {
+        give_back(Frame {
             bytes: frame_memory(pages),
             len: 0,
             number: 0,
         });
     }
 
-    let mut usb = host(peripherals.USB_HS, pool);
+    let usb = peripherals.USB_HS;
+    esp_rtos::start_second_core(peripherals.CPU_CTRL, CAMERA_STACK.take(), move || {
+        camera(&mut host(usb, pool));
+    });
     let stack = network::start(spawner, peripherals.ETH, ethernet_pins!(peripherals));
     let code = Rng::new().random();
     info!("once there is an address: http://<address>:{PORT}/{code:08x}/480, or /1080");
-    join(camera(&mut usb, &shared), serve(stack, code, &shared)).await;
+    serve(stack, code).await;
 }
 
 /// `pages` as plain bytes.
@@ -165,8 +148,9 @@ fn frame_memory(pages: &'static [Page]) -> &'static mut [u8] {
     }
 }
 
-/// Wait for cameras, and stream each while a client wants it.
-async fn camera(usb: &mut usb_host::Host<'static>, shared: &Shared) {
+/// Wait for cameras, and stream each while a client wants it. It never
+/// returns, and waits in a loop: the second core does nothing else.
+fn camera(usb: &mut usb_host::Host<'static>) {
     info!("waiting for a camera");
     loop {
         match usb_host::poll_port(usb) {
@@ -175,10 +159,14 @@ async fn camera(usb: &mut usb_host::Host<'static>, shared: &Shared) {
                 Ok(mut webcam) => {
                     info!("camera ready");
                     while usb.root_port().connected {
-                        if let Some(size) = shared.wanted.get() {
-                            stream(usb, &mut webcam, size, shared).await;
+                        let height = WANTED.load(Ordering::Acquire);
+                        if height != 0 {
+                            DONE.signal(stream(usb, &mut webcam, height));
+                            // The client's side answers by wanting nothing.
+                            while WANTED.load(Ordering::Acquire) == height {
+                                core::hint::spin_loop();
+                            }
                         }
-                        yield_now().await;
                     }
                     webcam.release(usb);
                 }
@@ -186,89 +174,84 @@ async fn camera(usb: &mut usb_host::Host<'static>, shared: &Shared) {
             },
             other => warn!("port: {other:?}"),
         }
-        yield_now().await;
     }
 }
 
-/// Read `size` from the camera until nobody wants it or the camera goes.
-async fn stream(
-    usb: &mut usb_host::Host<'static>,
-    webcam: &mut Webcam,
-    size: (u16, u16),
-    shared: &Shared,
-) {
-    shared.streaming.set(true);
-    if let Some(format) = webcam.camera.frame(Kind::Mjpeg, size.0, size.1) {
+/// Read frames `height` high until nobody wants them or the camera goes.
+fn stream(usb: &mut usb_host::Host<'static>, webcam: &mut Webcam, height: u16) -> Tally {
+    let mut tally = Tally::default();
+    let format = SIZES
+        .into_iter()
+        .find(|size| size.1 == height)
+        .and_then(|(width, height)| webcam.camera.frame(Kind::Mjpeg, width, height));
+    if let Some(format) = format {
         match webcam.start(usb, &format) {
-            Ok(streaming) => read(usb, streaming.iso, size, shared).await,
-            Err(error) => error!("MJPEG {}x{}: {error:?}", size.0, size.1),
+            Ok(streaming) => tally = read(usb, streaming.iso, height),
+            Err(error) => error!("MJPEG {height} high: {error:?}"),
         }
         webcam.stop(usb);
     } else {
-        warn!("the camera has no MJPEG {}x{}", size.0, size.1);
+        warn!("the camera has no MJPEG {height} high");
     }
-    shared.wanted.set(None);
-    shared.streaming.set(false);
+    tally
 }
 
-async fn read(usb: &mut usb_host::Host<'static>, iso: usize, size: (u16, u16), shared: &Shared) {
-    let Some(mut assembly) = Assembly::new(shared) else {
+fn read(usb: &mut usb_host::Host<'static>, iso: usize, height: u16) -> Tally {
+    let Some(mut assembly) = Assembly::new() else {
         error!("no memory for a frame");
-        return;
+        return Tally::default();
     };
     let mut frames = Frames::new();
     let mut packet = [0; PACKET_BYTES];
     let first_missed = usb.iso_missed(iso);
     let mut missed = first_missed;
-    while shared.wanted.get() == Some(size) && usb.root_port().connected {
-        for _ in 0..BATCH {
-            let Some(len) = usb.iso_read(iso, &mut packet) else {
-                // Caught up: the driver takes what finished.
-                if let Err(error) = usb.service(|_| {}) {
-                    error!("service: {error:?}");
-                    shared.wanted.set(None);
-                }
+    while WANTED.load(Ordering::Acquire) == height && usb.root_port().connected {
+        let Some(len) = usb.iso_read(iso, &mut packet) else {
+            // Caught up: the driver takes what finished.
+            if let Err(error) = usb.service(|_| {}) {
+                error!("service: {error:?}");
                 break;
-            };
-            // An interval missed spoils the frame it fell in.
-            let now_missed = usb.iso_missed(iso);
-            if now_missed != missed {
-                missed = now_missed;
-                frames.lost();
             }
-            let payload = frames.push(packet.get(..len).unwrap_or_default());
-            if let Some(ended) = payload.before {
-                assembly.end(ended.error);
-            }
-            assembly.add(payload.data);
-            if let Some(ended) = payload.ended {
-                assembly.end(ended.error);
-            }
+            continue;
+        };
+        // An interval missed spoils the frame it fell in.
+        let now_missed = usb.iso_missed(iso);
+        if now_missed != missed {
+            missed = now_missed;
+            frames.lost();
         }
-        yield_now().await;
+        let payload = frames.push(packet.get(..len).unwrap_or_default());
+        if let Some(ended) = payload.before {
+            assembly.end(ended.error);
+        }
+        assembly.add(payload.data);
+        if let Some(ended) = payload.ended {
+            assembly.end(ended.error);
+        }
     }
-    shared.count(|tally| tally.missed = missed.wrapping_sub(first_missed));
-    shared.give_back(assembly.frame);
+    assembly.tally.missed = missed.wrapping_sub(first_missed);
+    give_back(assembly.frame);
+    assembly.tally
 }
 
 /// The frame being put together.
-struct Assembly<'a> {
-    shared: &'a Shared,
+struct Assembly {
     frame: Frame,
     /// Whether it outgrew its memory.
     too_large: bool,
     number: u32,
+    tally: Tally,
 }
 
-impl<'a> Assembly<'a> {
-    fn new(shared: &'a Shared) -> Option<Self> {
-        let mut frame = shared.take_free()?;
+impl Assembly {
+    fn new() -> Option<Self> {
+        let mut frame = FREE.try_receive().ok()?;
         frame.len = 0;
         Some(Self {
-            shared,
             frame,
             too_large: false,
             number: 0,
+            tally: Tally::default(),
         })
     }
 
@@ -289,21 +272,19 @@ impl<'a> Assembly<'a> {
             && self.frame.bytes[..self.frame.len].starts_with(&JPEG_START);
         self.number += 1;
         if whole {
-            self.shared.count(|tally| tally.whole += 1);
+            self.tally.whole += 1;
             // One frame is here, one is ready and one is being sent at
             // most, so if none was waiting one is free.
-            let next = self.shared.ready.take();
+            let next = READY.try_take();
             if next.is_some() {
-                self.shared.count(|tally| tally.replaced += 1);
+                self.tally.replaced += 1;
             }
-            if let Some(next) = next.or_else(|| self.shared.take_free()) {
+            if let Some(next) = next.or_else(|| FREE.try_receive().ok()) {
                 self.frame.number = self.number;
-                self.shared
-                    .ready
-                    .set(Some(core::mem::replace(&mut self.frame, next)));
+                READY.signal(core::mem::replace(&mut self.frame, next));
             }
         } else {
-            self.shared.count(|tally| tally.errors += 1);
+            self.tally.errors += 1;
         }
         self.frame.len = 0;
         self.too_large = false;
@@ -311,7 +292,7 @@ impl<'a> Assembly<'a> {
 }
 
 /// Serve one client after another.
-async fn serve(stack: Stack<'static>, code: u32, shared: &Shared) {
+async fn serve(stack: Stack<'static>, code: u32) {
     let (rx, tx) = (RX.take(), TX.take());
     loop {
         let mut socket = TcpSocket::new(stack, rx, tx);
@@ -324,24 +305,22 @@ async fn serve(stack: Stack<'static>, code: u32, shared: &Shared) {
         }
         match with_timeout(PATIENCE, request(&mut socket, code)).await {
             Ok(Some(size)) => {
-                shared.tally.set(Tally::default());
-                shared.wanted.set(Some(size));
+                DONE.reset();
+                WANTED.store(size.1, Ordering::Release);
                 let begun = Instant::now();
-                let (sent, bytes) = send(&mut socket, shared).await;
+                let (sent, bytes) = send(&mut socket).await;
                 let ms = begun.elapsed().as_millis().max(1);
-                shared.wanted.set(None);
-                while shared.streaming.get() {
-                    yield_now().await;
-                }
-                if let Some(frame) = shared.ready.take() {
-                    shared.give_back(frame);
+                WANTED.store(0, Ordering::Release);
+                // It never answers while there is no camera.
+                let tally = with_timeout(PATIENCE, DONE.wait()).await;
+                if let Some(frame) = READY.try_take() {
+                    give_back(frame);
                 }
                 info!(
-                    "{}x{} for {ms} ms: sent {sent} frames, {} kbit/s; {:?}",
+                    "{}x{} for {ms} ms: sent {sent} frames, {} kbit/s; {tally:?}",
                     size.0,
                     size.1,
                     bytes * 8 / ms,
-                    shared.tally.get()
                 );
             }
             Ok(None) => {
@@ -383,7 +362,7 @@ async fn request(socket: &mut TcpSocket<'_>, code: u32) -> Option<(u16, u16)> {
 
 /// Send each newest frame until the client goes or stalls, or no frame
 /// comes: the frames sent and their bytes.
-async fn send(socket: &mut TcpSocket<'_>, shared: &Shared) -> (u32, u64) {
+async fn send(socket: &mut TcpSocket<'_>) -> (u32, u64) {
     let (mut sent, mut bytes) = (0, 0);
     let start = b"HTTP/1.0 200 OK\r\nCache-Control: no-store\r\n\
         Content-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n";
@@ -393,7 +372,7 @@ async fn send(socket: &mut TcpSocket<'_>, shared: &Shared) -> (u32, u64) {
     ) {
         return (sent, bytes);
     }
-    while let Ok(frame) = with_timeout(PATIENCE, next(shared)).await {
+    while let Ok(frame) = with_timeout(PATIENCE, READY.wait()).await {
         let mut head = heapless::String::<128>::new();
         let written = write!(
             head,
@@ -408,7 +387,7 @@ async fn send(socket: &mut TcpSocket<'_>, shared: &Shared) -> (u32, u64) {
         })
         .await;
         let len = frame.len as u64;
-        shared.give_back(frame);
+        give_back(frame);
         if !matches!(took, Ok(true)) {
             break;
         }
@@ -416,15 +395,6 @@ async fn send(socket: &mut TcpSocket<'_>, shared: &Shared) -> (u32, u64) {
         bytes += len;
     }
     (sent, bytes)
-}
-
-async fn next(shared: &Shared) -> Frame {
-    loop {
-        if let Some(frame) = shared.ready.take() {
-            return frame;
-        }
-        yield_now().await;
-    }
 }
 
 /// Whether the client took all of `bytes`.

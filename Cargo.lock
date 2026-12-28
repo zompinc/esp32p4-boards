@@ -1030,8 +1030,8 @@ version = "0.0.0"
 dependencies = [
  "bytemuck",
  "embassy-executor",
- "embassy-futures",
  "embassy-net",
+ "embassy-sync 0.8.0",
  "embassy-time",
  "esp-backtrace",
  "esp-bootloader-esp-idf",

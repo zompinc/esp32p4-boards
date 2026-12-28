@@ -29,7 +29,8 @@ bytemuck = "1.25"
 # the timer behind both.
 embassy-net = { version = "0.9", features = ["auto-icmp-echo-reply", "dhcpv4", "medium-ethernet", "tcp"], optional = true }
 embassy-executor = { version = "0.10", optional = true }
-embassy-futures = { version = "0.1", optional = true }
+# What the two cores of `webcam-stream-probe` share.
+embassy-sync = { version = "0.8", optional = true }
 embassy-time = { version = "0.5", optional = true }
 esp-rtos = { version = "0.5", default-features = false, features = ["esp32p4", "embassy", "log-04"], optional = true }
 static_cell = { version = "2.1", optional = true }
@@ -62,7 +63,7 @@ nano = [
   "esp32p4-boards/ethernet",
   "dep:embassy-net",
   "dep:embassy-executor",
-  "dep:embassy-futures",
+  "dep:embassy-sync",
   "dep:embassy-time",
   "dep:heapless",
   "dep:esp-rtos",
