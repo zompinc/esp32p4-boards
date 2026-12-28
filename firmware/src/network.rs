@@ -1,5 +1,9 @@
 //! The ESP32-P4-NANO's Ethernet with an IP stack on it, for the programs
 //! that use the network.
+//!
+//! For a network you trust: smoltcp 0.13.1 panics on some crafted DHCP answers
+//! (smoltcp-rs/smoltcp#1225) and TCP segments (smoltcp-rs/smoltcp#1261, #1266),
+//! and the board then stops until it is reset.
 
 use embassy_executor::Spawner;
 use embassy_net::{DhcpConfig, Runner, Stack, StackResources};

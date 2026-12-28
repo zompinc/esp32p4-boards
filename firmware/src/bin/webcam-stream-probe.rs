@@ -3,8 +3,10 @@
 //!
 //! One client at a time gets them over HTTP, as a browser shows them:
 //! `http://<address>:8080/<code>/<height>`, for 640x480 or 1920x1080. The
-//! code is new each start and only the console shows it, so that the camera
-//! is not open to all of the network. The stream itself is not encrypted.
+//! code is new each start and the console shows it, so that the camera is not
+//! open to all of the network. For a network you trust: nothing is encrypted,
+//! so who sees the traffic sees the code and the pictures, and `network` says
+//! how any host can stop the board.
 //!
 //! The camera has the second core to itself, and the network the first. The
 //! newest whole frame goes next: one that ends before the last was taken
@@ -27,7 +29,7 @@ use embassy_time::{Duration, Instant, with_timeout};
 use esp_backtrace as _;
 use esp_hal::{
     psram::{Psram, PsramConfig},
-    rng::Rng,
+    rng::{Trng, TrngSource},
     system::Stack as CoreStack,
     timer::timg::TimerGroup,
 };
@@ -128,8 +130,15 @@ async fn main(spawner: Spawner) {
     esp_rtos::start_second_core(peripherals.CPU_CTRL, CAMERA_STACK.take(), move || {
         camera(&mut host(usb, pool));
     });
+    // Without this source the generator is only pseudo-random, and the IP
+    // stack shows the network what it drew.
+    let source = TrngSource::new(peripherals.RNG, peripherals.ADC1);
+    let code = match Trng::try_new() {
+        Ok(random) => random.random(),
+        Err(error) => panic!("random numbers: {error:?}"),
+    };
     let stack = network::start(spawner, peripherals.ETH, ethernet_pins!(peripherals));
-    let code = Rng::new().random();
+    drop(source);
     info!("once there is an address: http://<address>:{PORT}/{code:08x}/480, or /1080");
     serve(stack, code).await;
 }
