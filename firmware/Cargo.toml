@@ -36,6 +36,8 @@ esp-rtos = { version = "0.5", default-features = false, features = ["esp32p4", "
 static_cell = { version = "2.1", optional = true }
 # `webcam-stream-probe` writes HTTP headers with it.
 heapless = { version = "0.9", optional = true }
+# `climate-probe`: the SHT3x temperature and humidity sensors' driver.
+embedded-sht3x = { version = "0.2", optional = true }
 # usb-drivers' host stack, which `usb-host-probe` drives: the same pinned
 # commit as esp32p4-boards' own, renamed beside its `usb_host` module.
 usb-host-driver = { package = "usb-host", git = "https://github.com/zompinc/usb-drivers", rev = "b4b1640", default-features = false, features = ["dwc2"] }
@@ -54,6 +56,11 @@ required-features = ["nano"]
 name = "webcam-stream-probe"
 required-features = ["nano"]
 
+# Its I2C pins are the ESP32-P4-NANO's.
+[[bin]]
+name = "climate-probe"
+required-features = ["nano"]
+
 [lints]
 workspace = true
 
@@ -68,6 +75,7 @@ nano = [
   "dep:heapless",
   "dep:esp-rtos",
   "dep:static_cell",
+  "dep:embedded-sht3x",
 ]
 wt99p4c5-s1 = []
 # `usb-webcam-probe`: the isochronous pool in PSRAM, for 1080p.
