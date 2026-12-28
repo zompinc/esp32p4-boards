@@ -28,7 +28,8 @@ type Driver = Ethernet<'static, Async, GenericPhy>;
 
 const PORT: u16 = 5001;
 const RUN: Duration = Duration::from_secs(5);
-/// The longest one client may hold the port.
+/// The longest a connected client may hold the port. A handshake left
+/// unfinished holds it for the 10 s of the socket's own timeout first.
 const DEADLINE: Duration = Duration::from_secs(15);
 
 static DMA: ConstStaticCell<EthernetDmaStorage<10, 10>> =
