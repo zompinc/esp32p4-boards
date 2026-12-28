@@ -7,7 +7,6 @@
 # The port is the one whose bridge has the board's USB ID (docs/bench.md);
 # -Serial picks among several such bridges, -Port names the port outright.
 # esptool runs as `python -m esptool`, or under $env:ESPTOOL_PYTHON.
-# The board needs scripts/bootloader.sh's two files once (docs/bench.md).
 # While it runs, the bench's busy file (zomp-bench) says so, and a run
 # waits while another session's disrupt file stands.
 param(
