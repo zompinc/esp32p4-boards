@@ -5,6 +5,10 @@
 #![no_std]
 
 #[cfg(feature = "nano")]
+pub mod climate;
+#[cfg(feature = "nano")]
+pub mod http;
+#[cfg(feature = "nano")]
 pub mod network;
 
 use esp_hal::{peripherals::Peripherals, time::Instant};

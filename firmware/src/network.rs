@@ -7,7 +7,7 @@
 
 use embassy_executor::Spawner;
 use embassy_net::{DhcpConfig, Runner, Stack, StackResources};
-use embassy_time::Timer;
+use embassy_time::{Duration, Timer};
 use esp_hal::{
     Async,
     efuse::base_mac_address,
@@ -23,8 +23,12 @@ type Driver = Ethernet<'static, Async, GenericPhy>;
 
 static DMA: ConstStaticCell<EthernetDmaStorage<10, 10>> =
     ConstStaticCell::new(EthernetDmaStorage::new());
-/// The DHCP client's socket and one for the program.
-static SOCKETS: StaticCell<StackResources<2>> = StaticCell::new();
+/// The longest an address is kept without asking for it again.
+const LEASE: Duration = Duration::from_secs(60 * 60);
+/// The sockets a program can have open at once.
+pub const SOCKETS_FREE: usize = 4;
+/// The DHCP client's socket and the program's.
+static SOCKETS: StaticCell<StackResources<{ 1 + SOCKETS_FREE }>> = StaticCell::new();
 
 /// Take [`EthernetPins`] out of esp-hal's `Peripherals`.
 #[macro_export]
@@ -62,9 +66,12 @@ pub fn start(spawner: Spawner, eth: ETH<'static>, pins: EthernetPins<'static>) -
 
     let random = Rng::new();
     let seed = u64::from(random.random()) << 32 | u64::from(random.random());
+    let mut dhcp = DhcpConfig::default();
+    // However long a lease it is given: a wrong one then ends by itself.
+    dhcp.max_lease_duration = Some(LEASE);
     let (stack, runner) = embassy_net::new(
         driver,
-        embassy_net::Config::dhcpv4(DhcpConfig::default()),
+        embassy_net::Config::dhcpv4(dhcp),
         SOCKETS.init(StackResources::new()),
         seed,
     );

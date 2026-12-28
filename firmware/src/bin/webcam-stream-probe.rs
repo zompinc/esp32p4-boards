@@ -25,7 +25,7 @@ use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_sync::{
     blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, signal::Signal,
 };
-use embassy_time::{Duration, Instant, with_timeout};
+use embassy_time::{Instant, with_timeout};
 use esp_backtrace as _;
 use esp_hal::{
     delay::Delay,
@@ -35,7 +35,11 @@ use esp_hal::{
     timer::timg::TimerGroup,
 };
 use esp32p4_boards::usb_host::{self, PAGE_BYTES, Page, PortEvent};
-use esp32p4_boards_firmware::{banner, ethernet_pins, host, init, network};
+use esp32p4_boards_firmware::{
+    banner, ethernet_pins, host,
+    http::{self, PATIENCE, write_all},
+    init, network,
+};
 use log::{error, info, warn};
 use static_cell::ConstStaticCell;
 use usb_host_driver::uvc::{Frames, Kind, Webcam};
@@ -45,8 +49,6 @@ esp_bootloader_esp_idf::esp_app_desc!();
 const PORT: u16 = 8080;
 /// The frame sizes a client may ask for, by height.
 const SIZES: [(u16, u16); 2] = [(640, 480), (1920, 1080)];
-/// How long a client may take to ask, to take one frame, and to go.
-const PATIENCE: Duration = Duration::from_secs(5);
 /// The address the program gives the camera.
 const CAMERA_ADDRESS: u8 = 1;
 /// The isochronous pool's pages.
@@ -317,64 +319,43 @@ async fn serve(stack: Stack<'static>, code: u32) {
     let (rx, tx) = (RX.take(), TX.take());
     loop {
         let mut socket = TcpSocket::new(stack, rx, tx);
-        socket.set_timeout(Some(PATIENCE));
-        // A frame's end would otherwise wait for the client's next ACK.
-        socket.set_nagle_enabled(false);
-        if let Err(error) = socket.accept(PORT).await {
-            warn!("accept: {error:?}");
+        let mut line = [0; http::LINE_BYTES];
+        let Some(path) = http::request(&mut socket, PORT, &mut line).await else {
+            http::refuse(&mut socket).await;
             continue;
+        };
+        match size(path, code) {
+            Some(size) => stream_to(&mut socket, size).await,
+            None => http::not_found(&mut socket).await,
         }
-        match with_timeout(PATIENCE, request(&mut socket, code)).await {
-            Ok(Some(size)) => {
-                DONE.reset();
-                WANTED.store(size.1, Ordering::Release);
-                let begun = Instant::now();
-                let (sent, bytes) = send(&mut socket).await;
-                let ms = begun.elapsed().as_millis().max(1);
-                WANTED.store(0, Ordering::Release);
-                // It never answers while there is no camera.
-                let tally = with_timeout(PATIENCE, DONE.wait()).await;
-                if let Some(frame) = READY.try_take() {
-                    give_back(frame);
-                }
-                info!(
-                    "{}x{} for {ms} ms: sent {sent} frames, {} kbit/s; {tally:?}",
-                    size.0,
-                    size.1,
-                    bytes * 8 / ms,
-                );
-            }
-            Ok(None) => {
-                let answer = b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n";
-                // Whether it arrives is the client's concern.
-                with_timeout(PATIENCE, write_all(&mut socket, answer))
-                    .await
-                    .ok();
-            }
-            Err(_) => {}
-        }
-        socket.close();
-        // Dropped whatever its state, so that no client holds the port.
-        with_timeout(PATIENCE, socket.flush()).await.ok();
+        http::finish(&mut socket).await;
     }
 }
 
-/// The size asked for, if the request has the code and a size there is.
-async fn request(socket: &mut TcpSocket<'_>, code: u32) -> Option<(u16, u16)> {
-    let mut line = [0; 128];
-    let mut len = 0;
-    while !line.get(..len)?.contains(&b'\n') {
-        match socket.read(line.get_mut(len..)?).await {
-            Ok(0) | Err(_) => return None,
-            Ok(read) => len += read,
-        }
+/// Have the camera stream, send its frames, and log how it went.
+async fn stream_to(socket: &mut TcpSocket<'_>, size: (u16, u16)) {
+    DONE.reset();
+    WANTED.store(size.1, Ordering::Release);
+    let begun = Instant::now();
+    let (sent, bytes) = send(socket).await;
+    let ms = begun.elapsed().as_millis().max(1);
+    WANTED.store(0, Ordering::Release);
+    // It never answers while there is no camera.
+    let tally = with_timeout(PATIENCE, DONE.wait()).await;
+    if let Some(frame) = READY.try_take() {
+        give_back(frame);
     }
-    let path = core::str::from_utf8(line.get(..len)?)
-        .ok()?
-        .strip_prefix("GET /")?
-        .split(' ')
-        .next()?;
-    let (given, height) = path.split_once('/')?;
+    info!(
+        "{}x{} for {ms} ms: sent {sent} frames, {} kbit/s; {tally:?}",
+        size.0,
+        size.1,
+        bytes * 8 / ms,
+    );
+}
+
+/// The size `path` asks for, if it has the code and a size there is.
+fn size(path: &str, code: u32) -> Option<(u16, u16)> {
+    let (given, height) = path.strip_prefix('/')?.split_once('/')?;
     let height: u16 = height.parse().ok()?;
     (given.len() == 8 && u32::from_str_radix(given, 16) == Ok(code))
         .then(|| SIZES.into_iter().find(|size| size.1 == height))
@@ -416,15 +397,4 @@ async fn send(socket: &mut TcpSocket<'_>) -> (u32, u64) {
         bytes += len;
     }
     (sent, bytes)
-}
-
-/// Whether the client took all of `bytes`.
-async fn write_all(socket: &mut TcpSocket<'_>, mut bytes: &[u8]) -> bool {
-    while !bytes.is_empty() {
-        match socket.write(bytes).await {
-            Ok(written) if written > 0 => bytes = bytes.get(written..).unwrap_or_default(),
-            _ => return false,
-        }
-    }
-    true
 }
