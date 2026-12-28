@@ -1,0 +1,104 @@
+//! The ESP32-P4-NANO's Ethernet with an IP stack on it, for the programs
+//! that use the network.
+//!
+//! For a network you trust: smoltcp 0.13.1 panics on some crafted DHCP answers
+//! (smoltcp-rs/smoltcp#1225) and TCP segments (smoltcp-rs/smoltcp#1261, #1266),
+//! and the board then stops until it is reset.
+
+use embassy_executor::Spawner;
+use embassy_net::{DhcpConfig, Runner, Stack, StackResources};
+use embassy_time::Timer;
+use esp_hal::{
+    Async,
+    efuse::base_mac_address,
+    ethernet::{Ethernet, EthernetDmaStorage, phy::generic::GenericPhy},
+    peripherals::ETH,
+    rng::Rng,
+};
+use esp32p4_boards::nano::{self, EthernetPins};
+use log::{info, warn};
+use static_cell::{ConstStaticCell, StaticCell};
+
+type Driver = Ethernet<'static, Async, GenericPhy>;
+
+static DMA: ConstStaticCell<EthernetDmaStorage<10, 10>> =
+    ConstStaticCell::new(EthernetDmaStorage::new());
+/// The DHCP client's socket and one for the program.
+static SOCKETS: StaticCell<StackResources<2>> = StaticCell::new();
+
+/// Take [`EthernetPins`] out of esp-hal's `Peripherals`.
+#[macro_export]
+macro_rules! ethernet_pins {
+    ($peripherals:ident) => {
+        esp32p4_boards::nano::EthernetPins {
+            ref_clk: $peripherals.GPIO50,
+            rxd0: $peripherals.GPIO29,
+            rxd1: $peripherals.GPIO30,
+            crs_dv: $peripherals.GPIO28,
+            txd0: $peripherals.GPIO34,
+            txd1: $peripherals.GPIO35,
+            tx_en: $peripherals.GPIO49,
+            mdc: $peripherals.GPIO31,
+            mdio: $peripherals.GPIO52,
+            reset: $peripherals.GPIO51,
+        }
+    };
+}
+
+/// Start Ethernet and an IP stack that takes its address by DHCP. The log
+/// follows the link and the address. Call it once.
+///
+/// # Panics
+///
+/// When the PHY does not answer: nothing else is worth doing then.
+pub fn start(spawner: Spawner, eth: ETH<'static>, pins: EthernetPins<'static>) -> Stack<'static> {
+    let mut mac = [0; 6];
+    mac.copy_from_slice(base_mac_address().as_bytes());
+    let driver = match nano::ethernet(eth, pins, DMA.take(), mac) {
+        Ok(ethernet) => ethernet.into_async(),
+        Err(error) => panic!("Ethernet: {error:?}"),
+    };
+    info!("the PHY answers; address {mac:02x?}");
+
+    let random = Rng::new();
+    let seed = u64::from(random.random()) << 32 | u64::from(random.random());
+    let (stack, runner) = embassy_net::new(
+        driver,
+        embassy_net::Config::dhcpv4(DhcpConfig::default()),
+        SOCKETS.init(StackResources::new()),
+        seed,
+    );
+    match (network(runner), watch(stack)) {
+        (Ok(network), Ok(watch)) => {
+            spawner.spawn(network);
+            spawner.spawn(watch);
+        }
+        _ => panic!("a task did not start"),
+    }
+    stack
+}
+
+#[embassy_executor::task]
+async fn network(mut runner: Runner<'static, Driver>) {
+    runner.run().await;
+}
+
+/// Log the link and the address as they come and go.
+#[embassy_executor::task]
+async fn watch(stack: Stack<'static>) {
+    loop {
+        if !stack.is_link_up() {
+            info!("waiting for a link: is the cable in?");
+            stack.wait_link_up().await;
+        }
+        info!("link up");
+        while stack.is_link_up() && !stack.is_config_up() {
+            Timer::after_millis(100).await;
+        }
+        if let Some(config) = stack.config_v4() {
+            info!("address {}, gateway {:?}", config.address, config.gateway);
+        }
+        stack.wait_link_down().await;
+        warn!("link down");
+    }
+}

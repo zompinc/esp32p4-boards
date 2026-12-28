@@ -4,6 +4,9 @@
 
 #![no_std]
 
+#[cfg(feature = "nano")]
+pub mod network;
+
 use esp_hal::{peripherals::Peripherals, time::Instant};
 use esp32p4_boards::usb_host::{self, Host, Page, PortEvent};
 use log::{error, info, warn};
