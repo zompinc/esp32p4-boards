@@ -21,6 +21,19 @@ pwsh scripts/run.ps1 -Board nano -Program usb-webcam-probe -Seconds 90
 
 It finds the port by the bridge's USB ID; `-Serial` picks among several, `-Port` names one. The steps it takes by hand are below.
 
+## A temperature and humidity sensor on the ESP32-P4-NANO
+
+`climate-probe` reads an SHT3x breakout on header P1, the one on the Ethernet jack's side. Wire it with the board unpowered:
+
+| Sensor | Header P1    |
+| ------ | ------------ |
+| VIN    | pin 1, 3.3 V |
+| SDA    | pin 3, GPIO7 |
+| SCL    | pin 5, GPIO8 |
+| GND    | pin 9        |
+
+Pins 2 and 4, beside them, are 5 V: keep off them. The board has the bus's pull-ups (2.2k), and its audio codec answers there at `0x18`. The sensor answers at `0x44`, or at `0x45` with its address pin wired to 3.3 V, so two can share the bus.
+
 ## Flashing
 
 Both boards boot ESP-IDF's second-stage bootloader, which starts the app at `0x10000`. The chips here are revision v3.2: ESP-IDF v5.5.1's bootloader does not boot them (it loops on a watchdog reset), and v5.5.7 does. Keep a bootloader from v5.5.7 or later on the board, and write only the program:
