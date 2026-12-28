@@ -15,6 +15,10 @@ fn main() {
             .unwrap_or_else(|| "0.0.0-unknown".to_owned())
     });
     println!("cargo:rustc-env=FIRMWARE_VERSION={version}");
+    println!(
+        "cargo:rustc-env=FIRMWARE_VERSION_NUMBER={}",
+        number(&version).unwrap_or(0)
+    );
 
     println!("cargo:rerun-if-changed=../version.json");
     // Rerun on a commit or checkout. In a worktree `.git` is a file, so ask
@@ -24,6 +28,15 @@ fn main() {
             println!("cargo:rerun-if-changed={p}");
         }
     }
+}
+
+/// `major.minor.patch` in one number, as ab-boot's updates carry a version.
+fn number(version: &str) -> Option<u64> {
+    let mut parts = version.split(['+', '-']).next()?.split('.');
+    let major: u16 = parts.next()?.parse().ok()?;
+    let minor: u16 = parts.next()?.parse().ok()?;
+    let patch: u32 = parts.next()?.parse().ok()?;
+    Some(u64::from(major) << 48 | u64::from(minor) << 32 | u64::from(patch))
 }
 
 /// The version Nerdbank.GitVersioning calculates from `version.json` and the

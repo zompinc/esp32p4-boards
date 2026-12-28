@@ -1,0 +1,7 @@
+CONFIG_IDF_TARGET="esp32p4"
+# Goes back to the other slot when a new program resets before it says it
+# works: even one that crashes at its first instruction.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"

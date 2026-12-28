@@ -1,0 +1,21 @@
+[package]
+name = "update"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Signs a program for a board and sends it over the network"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/zompinc/esp32p4-boards"
+publish = false
+
+[dependencies]
+# The signed header, and the program's product and version from its ELF.
+ab-boot = { git = "https://github.com/zompinc/ab-boot", rev = "28efba1", features = ["std"] }
+anyhow = "1.0"
+# A new key's randomness, from the system.
+getrandom = { version = "0.3", features = ["std"] }
+# Wipes the new key from memory.
+zeroize = "1.8"
+
+[lints]
+workspace = true

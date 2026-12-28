@@ -19,6 +19,11 @@ esp-hal = { version = "1.3", features = ["esp32p4", "unstable"], optional = true
 # DWC2 driver with isochronous endpoints.
 usb-host = { git = "https://github.com/zompinc/usb-drivers", rev = "b4b1640", default-features = false, features = ["dwc2"], optional = true }
 
+# Signed updates: their format and its checks (not on crates.io, so a pinned
+# commit), and ESP-IDF's partition table and boot selection.
+ab-boot = { git = "https://github.com/zompinc/ab-boot", rev = "28efba1", optional = true }
+esp-bootloader-esp-idf = { version = "0.7", features = ["esp32p4", "unstable-hal"], optional = true }
+
 # esp-hal asks a zero-filled RAM static to be `Zeroable`.
 bytemuck = { version = "1.25", optional = true }
 
@@ -27,12 +32,14 @@ bytemuck = { version = "1.25", optional = true }
 usb-host = ["dep:esp-hal", "dep:usb-host", "dep:bytemuck"]
 # Boards' Ethernet on esp-hal's driver.
 ethernet = ["dep:esp-hal"]
+# Signed updates of the program, into the slot it does not run from.
+update = ["dep:esp-hal", "dep:ab-boot", "dep:esp-bootloader-esp-idf"]
 
 [lints]
 workspace = true
 
 [workspace]
-members = ["firmware"]
+members = ["firmware", "tools/update"]
 # So `cargo build` covers both packages.
 default-members = [".", "firmware"]
 
