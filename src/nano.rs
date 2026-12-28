@@ -58,11 +58,6 @@ pub struct EthernetPins<'d> {
     pub reset: peripherals::GPIO51<'d>,
 }
 
-/// The PHY's address on its management bus: the board pulls AD0 up and AD3
-/// down.
-#[cfg(feature = "ethernet")]
-const PHY_ADDRESS: u8 = 1;
-
 /// Reset the Ethernet PHY, which takes 400 ms, and start the controller.
 ///
 /// # Errors
@@ -86,7 +81,9 @@ pub fn ethernet<'d, const RX: usize, const TX: usize>(
         eth,
         storage,
         mac_address,
-        GenericPhy::new(PHY_ADDRESS),
+        // It answers at address 1. Only the search checks that a PHY is
+        // there at all.
+        GenericPhy::new_auto(),
         RmiiPinBundle {
             clock: ExternalRefClock::new(pins.ref_clk),
             rxd0: pins.rxd0,
