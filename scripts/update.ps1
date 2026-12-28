@@ -1,5 +1,5 @@
 # Build a program, sign it, and send it to a board on the network, which
-# installs it and restarts into it.
+# installs it and restarts into it. Then keep it, once it works.
 #
 #   pwsh scripts/update.ps1 -Program climate-page -Address <address>
 #   pwsh scripts/update.ps1 -NewKey
@@ -20,28 +20,33 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/build.ps1"
 $root = Split-Path $PSScriptRoot
 $target = [regex]::Match((rustc -vV | Out-String), 'host: (\S+)').Groups[1].Value
+# Built without the key near: a dependency's build script could read it.
+cargo build --quiet --release -p update --target $target --manifest-path "$root/Cargo.toml"
+if ($LASTEXITCODE) { throw 'the update tool did not build' }
 function Invoke-Update {
-  cargo run --quiet --release -p update --target $target --manifest-path "$root/Cargo.toml" -- @args
+  & "$root/target/$target/release/update$($IsWindows ? '.exe' : '')" @args
   if ($LASTEXITCODE) { throw 'update failed' }
 }
 
 if ($NewKey) {
+  if (Test-Path $updateKey) { throw "$updateKey is there already" }
   New-Item -ItemType Directory -Force (Split-Path $updateKey) | Out-Null
-  Invoke-Update new-key $updateKey
   if ($IsWindows) {
-    # The folder's permissions can let other accounts read it.
+    # The folder's permissions can let other accounts read it: private first,
+    # and then the key.
+    New-Item -ItemType File $updateKey | Out-Null
     icacls $updateKey /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null
     if ($LASTEXITCODE) { throw "could not make $updateKey private" }
   }
+  Invoke-Update new-key $updateKey
   "the key is $updateKey; keep a copy of it"
   return
 }
 
-$image = Join-Path ([System.IO.Path]::GetTempPath()) "$Program-update.bin"
-$elf = Build-Program $Board $Program $Features $image
-try {
-  $env:UPDATE_SIGNING_KEY = Get-Content $updateKey -Raw
-  Invoke-Update send $elf $image $Address
-} finally {
-  Remove-Item Env:UPDATE_SIGNING_KEY -ErrorAction SilentlyContinue
+if (-not (Test-Path "$updateKey.pub")) {
+  throw "no $updateKey.pub to build into the program: it could not be updated again"
 }
+# Not in the shared temporary folder, where another account could swap it.
+$image = "$root/target/$Program-update.bin"
+$elf = Build-Program $Board $Program $Features $image
+Invoke-Update send $updateKey $elf $image $Address

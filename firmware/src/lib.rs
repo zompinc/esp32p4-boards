@@ -11,6 +11,8 @@ pub mod http;
 #[cfg(feature = "nano")]
 pub mod network;
 #[cfg(feature = "nano")]
+pub mod random;
+#[cfg(feature = "nano")]
 pub mod update;
 
 use esp_hal::{peripherals::Peripherals, time::Instant};

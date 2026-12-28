@@ -1,6 +1,7 @@
 CONFIG_IDF_TARGET="esp32p4"
-# Goes back to the other slot when a new program resets before it says it
-# works: even one that crashes at its first instruction.
+# Goes back to the other slot when a new program resets before it is kept:
+# even one that crashes at its first instruction. The program itself has to
+# see to the reset once esp-hal has turned the bootloader's watchdog off.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y

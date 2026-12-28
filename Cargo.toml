@@ -23,9 +23,15 @@ usb-host = { git = "https://github.com/zompinc/usb-drivers", rev = "b4b1640", de
 # commit), and ESP-IDF's partition table and boot selection.
 ab-boot = { git = "https://github.com/zompinc/ab-boot", rev = "28efba1", optional = true }
 esp-bootloader-esp-idf = { version = "0.7", features = ["esp32p4", "unstable-hal"], optional = true }
+# Signs and checks what the PC asks of the board: the version ab-boot uses.
+ed25519-dalek = { version = "3.0", default-features = false, optional = true }
 
 # esp-hal asks a zero-filled RAM static to be `Zeroable`.
 bytemuck = { version = "1.25", optional = true }
+
+[dev-dependencies]
+# To sign the tests' updates.
+ab-boot = { git = "https://github.com/zompinc/ab-boot", rev = "28efba1", features = ["sign"] }
 
 [features]
 # The high-speed OTG controller as a host for usb-drivers' `usb_host::dwc2`.
@@ -33,7 +39,9 @@ usb-host = ["dep:esp-hal", "dep:usb-host", "dep:bytemuck"]
 # Boards' Ethernet on esp-hal's driver.
 ethernet = ["dep:esp-hal"]
 # Signed updates of the program, into the slot it does not run from.
-update = ["dep:esp-hal", "dep:ab-boot", "dep:esp-bootloader-esp-idf"]
+update = ["update-core", "dep:esp-hal", "dep:esp-bootloader-esp-idf"]
+# Their logic without the chip: for the PC's side, and for tests.
+update-core = ["dep:ab-boot", "dep:ed25519-dalek"]
 
 [lints]
 workspace = true

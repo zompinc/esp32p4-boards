@@ -15,7 +15,7 @@
 #[cfg(any(test, feature = "usb-host"))]
 mod cache_lines;
 pub mod nano;
-#[cfg(feature = "update")]
+#[cfg(feature = "update-core")]
 pub mod update;
 #[cfg(feature = "usb-host")]
 pub mod usb_host;

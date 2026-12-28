@@ -12,6 +12,8 @@ publish = false
 # The signed header, and the program's product and version from its ELF.
 ab-boot = { git = "https://github.com/zompinc/ab-boot", rev = "28efba1", features = ["std"] }
 anyhow = "1.0"
+# What the board and this tool say to each other.
+esp32p4-boards = { path = "../..", default-features = false, features = ["update-core"] }
 # A new key's randomness, from the system.
 getrandom = { version = "0.3", features = ["std"] }
 # Wipes the new key from memory.

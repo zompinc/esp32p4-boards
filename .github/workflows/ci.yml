@@ -70,7 +70,7 @@ jobs:
       # The library's unit tests on the host, as the bare-metal target has no
       # test harness.
       - name: Test
-        run: cargo test -p esp32p4-boards --lib --target x86_64-unknown-linux-gnu
+        run: cargo test -p esp32p4-boards --lib --features update-core --target x86_64-unknown-linux-gnu
 
       - name: Docs
         env:

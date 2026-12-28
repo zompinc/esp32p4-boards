@@ -11,8 +11,8 @@
 //!
 //! A watchdog restarts the board when the program stops, as after a panic
 //! (`network` says how a host can cause one), or when the cable is in and no
-//! address comes, or when an update has not served a page in its first five
-//! minutes. It warns nobody by itself.
+//! address comes, or when nobody has said to keep an update in its first
+//! five minutes. It warns nobody by itself.
 
 #![no_std]
 #![no_main]
@@ -25,6 +25,7 @@ use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use embassy_time::{Duration, Instant, Ticker};
 use esp_backtrace as _;
 use esp_hal::{
+    rng::TrngSource,
     rtc_cntl::{Rtc, RwdtStage},
     timer::timg::TimerGroup,
 };
@@ -57,14 +58,16 @@ static LAST: Mutex<CriticalSectionRawMutex, Cell<Option<(Instant, Reading)>>> =
 #[esp_rtos::main]
 async fn main(spawner: Spawner) {
     let peripherals = init();
-    esp_log::init_uart!(peripherals);
-    banner("climate-page");
+    // First: what stops before this stays stopped.
     let mut rtc = Rtc::new(peripherals.RTC_TIMER);
     rtc.rwdt.set_timeout(RwdtStage::Stage0, WATCHDOG);
     rtc.rwdt.enable();
+    esp_log::init_uart!(peripherals);
+    banner("climate-page");
     esp_rtos::start(TimerGroup::new(peripherals.TIMG0).timer0);
 
     let mut bus = Bus::start(peripherals.I2C0, peripherals.GPIO7, peripherals.GPIO8);
+    let source = TrngSource::new(peripherals.RNG, peripherals.ADC1);
     let stack = network::start(spawner, peripherals.ETH, ethernet_pins!(peripherals));
     for _ in 0..network::SOCKETS_FREE {
         match serve(stack) {
@@ -73,6 +76,7 @@ async fn main(spawner: Spawner) {
         }
     }
     update::start(spawner, stack, peripherals.FLASH, "climate-page");
+    drop(source);
     info!("once there is an address: http://<address>/");
 
     let mut ticker = Ticker::every(EVERY);

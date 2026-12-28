@@ -39,6 +39,8 @@ esp-rtos = { version = "0.5", default-features = false, features = ["esp32p4", "
 static_cell = { version = "2.1", optional = true }
 # The HTTP programs write headers with it.
 heapless = { version = "0.9", optional = true }
+# Secrets and challenges from the random number generator.
+sha2 = { version = "0.11", default-features = false, optional = true }
 # The climate programs: the SHT3x temperature and humidity sensors' driver.
 embedded-sht3x = { version = "0.2", optional = true }
 # usb-drivers' host stack, which `usb-host-probe` drives: the same pinned
@@ -83,6 +85,7 @@ nano = [
   "dep:embassy-sync",
   "dep:embassy-time",
   "dep:heapless",
+  "dep:sha2",
   "dep:esp-rtos",
   "dep:static_cell",
   "dep:embedded-sht3x",
