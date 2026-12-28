@@ -60,6 +60,11 @@ pub struct EthernetPins<'d> {
 
 /// Reset the Ethernet PHY, which takes 400 ms, and start the controller.
 ///
+/// `storage` is static because the controller writes to it even if the
+/// driver is leaked. The controller's reset runs on the PHY's clock and
+/// esp-hal waits for it without a limit, so a PHY that gives no clock may
+/// hang this instead of returning an error.
+///
 /// # Errors
 ///
 /// When the PHY does not answer.
@@ -67,7 +72,7 @@ pub struct EthernetPins<'d> {
 pub fn ethernet<'d, const RX: usize, const TX: usize>(
     eth: peripherals::ETH<'d>,
     pins: EthernetPins<'d>,
-    storage: &'d mut EthernetDmaStorage<RX, TX>,
+    storage: &'static mut EthernetDmaStorage<RX, TX>,
     mac_address: [u8; 6],
 ) -> Result<Ethernet<'d, Blocking, GenericPhy>, Error> {
     let delay = Delay::new();

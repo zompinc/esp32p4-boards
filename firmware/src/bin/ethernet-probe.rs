@@ -8,7 +8,7 @@
 
 use embassy_executor::Spawner;
 use embassy_net::{Runner, Stack, StackResources, tcp::TcpSocket};
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_backtrace as _;
 use esp_hal::{
     Async,
@@ -28,6 +28,8 @@ type Driver = Ethernet<'static, Async, GenericPhy>;
 
 const PORT: u16 = 5001;
 const RUN: Duration = Duration::from_secs(5);
+/// The longest one client may hold the port.
+const DEADLINE: Duration = Duration::from_secs(15);
 
 static DMA: ConstStaticCell<EthernetDmaStorage<10, 10>> =
     ConstStaticCell::new(EthernetDmaStorage::new());
@@ -86,10 +88,18 @@ async fn main(spawner: Spawner) {
             warn!("accept: {error:?}");
             continue;
         }
-        send(&mut socket).await;
-        socket.close();
-        if let Err(error) = socket.flush().await {
-            warn!("close: {error:?}");
+        // The socket's own timeout restarts with every segment a client
+        // sends, and does not cover the close, so only this frees the port
+        // from one that stalls. The socket is dropped in any state.
+        let served = with_timeout(DEADLINE, async {
+            send(&mut socket).await;
+            socket.close();
+            if let Err(error) = socket.flush().await {
+                warn!("close: {error:?}");
+            }
+        });
+        if served.await.is_err() {
+            warn!("the client stalled: dropped");
         }
     }
 }
