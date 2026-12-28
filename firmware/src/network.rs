@@ -23,8 +23,10 @@ type Driver = Ethernet<'static, Async, GenericPhy>;
 
 static DMA: ConstStaticCell<EthernetDmaStorage<10, 10>> =
     ConstStaticCell::new(EthernetDmaStorage::new());
-/// The DHCP client's socket and one for the program.
-static SOCKETS: StaticCell<StackResources<2>> = StaticCell::new();
+/// The sockets a program can have open at once.
+pub const SOCKETS_FREE: usize = 4;
+/// The DHCP client's socket and the program's.
+static SOCKETS: StaticCell<StackResources<{ 1 + SOCKETS_FREE }>> = StaticCell::new();
 
 /// Take [`EthernetPins`] out of esp-hal's `Peripherals`.
 #[macro_export]
