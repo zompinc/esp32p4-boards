@@ -1,0 +1,390 @@
+//! A UVC webcam on the high-speed port, its pictures served over HTTP to one
+//! client at a time as a browser shows them:
+//! `http://<address>:8080/<code>/<height>`, for 640x480 or 1920x1080.
+//!
+//! Nothing is encrypted: who sees the traffic sees the code and the
+//! pictures. Any host can keep the one connection busy.
+//!
+//! The camera has the second core to itself, and the network the first. The
+//! newest whole frame goes next: one that ends before the last was taken
+//! replaces it. The log says how it went once the client leaves, since
+//! a line takes the console 13 ms with interrupts off, most of the
+//! isochronous queue. The queue and the frames are in PSRAM.
+
+use core::fmt::Write;
+use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+
+use embassy_net::{Stack, tcp::TcpSocket};
+use embassy_sync::{
+    blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, signal::Signal,
+};
+use embassy_time::{Instant, with_timeout};
+use esp_hal::{
+    peripherals::{CPU_CTRL, PSRAM, USB_HS},
+    psram::{Psram, PsramConfig},
+    system::Stack as CoreStack,
+};
+use esp32p4_boards::usb_host::{self, PAGE_BYTES, Page, PortEvent};
+use log::{error, info, warn};
+use static_cell::ConstStaticCell;
+use usb_host_driver::uvc::{Frames, Kind, Webcam};
+
+use crate::{
+    code::Code,
+    host,
+    http::{self, PATIENCE, write_all},
+};
+
+/// Where the pictures are served.
+pub const PORT: u16 = 8080;
+/// The frame sizes a client may ask for, by height.
+const SIZES: [(u16, u16); 2] = [(640, 480), (1920, 1080)];
+/// The address the program gives the camera.
+const CAMERA_ADDRESS: u8 = 1;
+/// The isochronous pool's pages.
+const POOL_PAGES: usize = 128;
+/// A frame's: 1 MiB, over twice a 1920x1080 JPEG.
+const FRAME_PAGES: usize = 256;
+/// One is being read, one is ready and one is being sent.
+const FRAMES: usize = 3;
+/// The most bytes one interval brings: three 1024-byte transactions.
+const PACKET_BYTES: usize = 3 * 1024;
+/// A JPEG's first two bytes.
+const JPEG_START: [u8; 2] = [0xFF, 0xD8];
+static RX: ConstStaticCell<[u8; 2048]> = ConstStaticCell::new([0; 2048]);
+static TX: ConstStaticCell<[u8; 32 * 1024]> = ConstStaticCell::new([0; 32 * 1024]);
+
+/// A frame, and which one it is since the stream began.
+struct Frame {
+    bytes: &'static mut [u8],
+    len: usize,
+    number: u32,
+}
+
+/// What a stream came to.
+#[derive(Clone, Copy, Default, Debug)]
+struct Tally {
+    /// Frames that came whole.
+    whole: u32,
+    /// Frames with a packet lost or marked in error, or too large.
+    errors: u32,
+    /// Whole frames that a newer one replaced before they were sent.
+    replaced: u32,
+    /// Intervals the USB driver lost.
+    missed: u32,
+}
+
+// What the two cores share.
+
+/// The height of the frames the client wants; 0 while there is no client.
+static WANTED: AtomicU16 = AtomicU16::new(0);
+/// The newest whole frame, until it is sent.
+static READY: Signal<CriticalSectionRawMutex, Frame> = Signal::new();
+/// Frames whose memory nobody uses.
+static FREE: Channel<CriticalSectionRawMutex, Frame, FRAMES> = Channel::new();
+/// The camera's side stopped, and what its stream came to.
+static DONE: Signal<CriticalSectionRawMutex, Tally> = Signal::new();
+
+/// Counts the camera's side's turns, to show that it still runs.
+static TURNS: AtomicU32 = AtomicU32::new(0);
+
+static CAMERA_STACK: ConstStaticCell<CoreStack<{ 32 * 1024 }>> =
+    ConstStaticCell::new(CoreStack::new());
+
+fn give_back(frame: Frame) {
+    // There is room for each.
+    FREE.try_send(frame).ok();
+}
+
+/// Start the camera's side on the second core. Call it once.
+///
+/// # Panics
+///
+/// When the PSRAM or the USB controller does not come up.
+#[expect(unsafe_code, reason = "the PSRAM pool's promise")]
+pub fn start(usb: USB_HS<'static>, psram: PSRAM<'static>, cpu: CPU_CTRL<'static>) {
+    // SAFETY: the programs use PSRAM for nothing else: no allocator.
+    let pages = unsafe {
+        usb_host::psram_pool(
+            Psram::new(psram, PsramConfig::default()),
+            POOL_PAGES + FRAMES * FRAME_PAGES,
+        )
+    };
+    let Some((pool, frames)) = pages.split_at_checked(POOL_PAGES) else {
+        panic!("PSRAM: only {} pages", pages.len());
+    };
+    for pages in frames.as_chunks::<FRAME_PAGES>().0 {
+        give_back(Frame {
+            bytes: frame_memory(pages),
+            len: 0,
+            number: 0,
+        });
+    }
+    esp_rtos::start_second_core(cpu, CAMERA_STACK.take(), move || {
+        camera(&mut host(usb, pool));
+    });
+}
+
+/// How often the camera's side has come round: a number that no longer
+/// changes means that it hangs. Finding out about a new camera can take it
+/// some seconds.
+#[must_use]
+pub fn turns() -> u32 {
+    TURNS.load(Ordering::Relaxed)
+}
+
+fn turn() {
+    TURNS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// `pages` as plain bytes.
+#[expect(unsafe_code, reason = "a second use of the PSRAM pool's pages")]
+#[expect(clippy::mut_from_ref, reason = "a `Page` is an `UnsafeCell`")]
+fn frame_memory(pages: &'static [Page]) -> &'static mut [u8] {
+    // SAFETY: `start` calls this once for each run of pages and hands them to
+    // nothing else. A `Page` is bytes in an `UnsafeCell`, all initialized.
+    unsafe {
+        core::slice::from_raw_parts_mut(
+            pages.as_ptr().cast::<u8>().cast_mut(),
+            pages.len() * PAGE_BYTES,
+        )
+    }
+}
+
+/// Wait for cameras, and stream each while a client wants it. It never
+/// returns, and waits in a loop: the second core does nothing else.
+fn camera(usb: &mut usb_host::Host<'static>) {
+    info!("waiting for a camera");
+    loop {
+        turn();
+        match usb_host::poll_port(usb) {
+            PortEvent::Quiet => {}
+            PortEvent::Device(target) => match Webcam::enumerate(usb, target, CAMERA_ADDRESS) {
+                Ok(mut webcam) => {
+                    info!("camera ready");
+                    while usb.root_port().connected {
+                        turn();
+                        let height = WANTED.load(Ordering::Acquire);
+                        if height != 0 {
+                            DONE.signal(stream(usb, &mut webcam, height));
+                            // The client's side answers by wanting nothing.
+                            while WANTED.load(Ordering::Acquire) == height {
+                                turn();
+                                core::hint::spin_loop();
+                            }
+                        }
+                    }
+                    webcam.release(usb);
+                }
+                Err(error) => error!("enumerate: {error:?}"),
+            },
+            other => warn!("port: {other:?}"),
+        }
+    }
+}
+
+/// Read frames `height` high until nobody wants them or the camera goes.
+fn stream(usb: &mut usb_host::Host<'static>, webcam: &mut Webcam, height: u16) -> Tally {
+    let mut tally = Tally::default();
+    let format = SIZES
+        .into_iter()
+        .find(|size| size.1 == height)
+        .and_then(|(width, height)| webcam.camera.frame(Kind::Mjpeg, width, height));
+    if let Some(format) = format {
+        match webcam.start(usb, &format) {
+            Ok(streaming) => tally = read(usb, streaming.iso, height),
+            Err(error) => error!("MJPEG {height} high: {error:?}"),
+        }
+        webcam.stop(usb);
+    } else {
+        warn!("the camera has no MJPEG {height} high");
+    }
+    tally
+}
+
+fn read(usb: &mut usb_host::Host<'static>, iso: usize, height: u16) -> Tally {
+    let Some(mut assembly) = Assembly::new() else {
+        error!("no memory for a frame");
+        return Tally::default();
+    };
+    let mut frames = Frames::new();
+    let mut packet = [0; PACKET_BYTES];
+    let first_missed = usb.iso_missed(iso);
+    let mut missed = first_missed;
+    while WANTED.load(Ordering::Acquire) == height && usb.root_port().connected {
+        turn();
+        let Some(len) = usb.iso_read(iso, &mut packet) else {
+            // Caught up: the driver takes what finished.
+            if let Err(error) = usb.service(|_| {}) {
+                error!("service: {error:?}");
+                break;
+            }
+            continue;
+        };
+        // An interval missed spoils the frame it fell in.
+        let now_missed = usb.iso_missed(iso);
+        if now_missed != missed {
+            missed = now_missed;
+            frames.lost();
+        }
+        let payload = frames.push(packet.get(..len).unwrap_or_default());
+        if let Some(ended) = payload.before {
+            assembly.end(ended.error);
+        }
+        assembly.add(payload.data);
+        if let Some(ended) = payload.ended {
+            assembly.end(ended.error);
+        }
+    }
+    assembly.tally.missed = missed.wrapping_sub(first_missed);
+    give_back(assembly.frame);
+    assembly.tally
+}
+
+/// The frame being put together.
+struct Assembly {
+    frame: Frame,
+    /// Whether it outgrew its memory.
+    too_large: bool,
+    number: u32,
+    tally: Tally,
+}
+
+impl Assembly {
+    fn new() -> Option<Self> {
+        let mut frame = FREE.try_receive().ok()?;
+        frame.len = 0;
+        Some(Self {
+            frame,
+            too_large: false,
+            number: 0,
+            tally: Tally::default(),
+        })
+    }
+
+    fn add(&mut self, data: &[u8]) {
+        let end = self.frame.len + data.len();
+        if let Some(to) = self.frame.bytes.get_mut(self.frame.len..end) {
+            to.copy_from_slice(data);
+            self.frame.len = end;
+        } else {
+            self.too_large = true;
+        }
+    }
+
+    /// The frame ended: offer it, if it is whole, and start on the next.
+    fn end(&mut self, error: bool) {
+        let whole = !error
+            && !self.too_large
+            && self.frame.bytes[..self.frame.len].starts_with(&JPEG_START);
+        self.number += 1;
+        if whole {
+            self.tally.whole += 1;
+            // One frame is here, one is ready and one is being sent at
+            // most, so if none was waiting one is free.
+            let next = READY.try_take();
+            if next.is_some() {
+                self.tally.replaced += 1;
+            }
+            if let Some(next) = next.or_else(|| FREE.try_receive().ok()) {
+                self.frame.number = self.number;
+                READY.signal(core::mem::replace(&mut self.frame, next));
+            }
+        } else {
+            self.tally.errors += 1;
+        }
+        self.frame.len = 0;
+        self.too_large = false;
+    }
+}
+
+/// Serve one client after another on [`PORT`], for ever. Call it once.
+pub async fn serve(stack: Stack<'static>, code: Code) {
+    let (rx, tx) = (RX.take(), TX.take());
+    loop {
+        let mut socket = TcpSocket::new(stack, rx, tx);
+        let mut line = [0; http::LINE_BYTES];
+        let Some(path) = http::request(&mut socket, PORT, &mut line).await else {
+            http::refuse(&mut socket).await;
+            continue;
+        };
+        match size(path, code) {
+            Some(size) => stream_to(&mut socket, size).await,
+            None => http::not_found(&mut socket).await,
+        }
+        http::finish(&mut socket).await;
+    }
+}
+
+/// [`serve`] as a task of its own.
+#[embassy_executor::task]
+pub async fn served(stack: Stack<'static>, code: Code) {
+    serve(stack, code).await;
+}
+
+/// Have the camera stream, send its frames, and log how it went.
+async fn stream_to(socket: &mut TcpSocket<'_>, size: (u16, u16)) {
+    DONE.reset();
+    WANTED.store(size.1, Ordering::Release);
+    let begun = Instant::now();
+    let (sent, bytes) = send(socket).await;
+    let ms = begun.elapsed().as_millis().max(1);
+    WANTED.store(0, Ordering::Release);
+    // It never answers while there is no camera.
+    let tally = with_timeout(PATIENCE, DONE.wait()).await;
+    if let Some(frame) = READY.try_take() {
+        give_back(frame);
+    }
+    info!(
+        "{}x{} for {ms} ms: sent {sent} frames, {} kbit/s; {tally:?}",
+        size.0,
+        size.1,
+        bytes * 8 / ms,
+    );
+}
+
+/// The size `path` asks for, if it has the code and a size there is.
+fn size(path: &str, code: Code) -> Option<(u16, u16)> {
+    let (given, height) = path.strip_prefix('/')?.split_once('/')?;
+    let height: u16 = height.parse().ok()?;
+    code.is(given)
+        .then(|| SIZES.into_iter().find(|size| size.1 == height))
+        .flatten()
+}
+
+/// Send each newest frame until the client goes or stalls, or no frame
+/// comes: the frames sent and their bytes.
+async fn send(socket: &mut TcpSocket<'_>) -> (u32, u64) {
+    let (mut sent, mut bytes) = (0, 0);
+    let start = b"HTTP/1.0 200 OK\r\nCache-Control: no-store\r\n\
+        Content-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n";
+    if !matches!(
+        with_timeout(PATIENCE, write_all(socket, start)).await,
+        Ok(true)
+    ) {
+        return (sent, bytes);
+    }
+    while let Ok(frame) = with_timeout(PATIENCE, READY.wait()).await {
+        let mut head = heapless::String::<128>::new();
+        let written = write!(
+            head,
+            "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nX-Frame: {}\r\n\r\n",
+            frame.len, frame.number
+        );
+        let took = with_timeout(PATIENCE, async {
+            written.is_ok()
+                && write_all(socket, head.as_bytes()).await
+                && write_all(socket, frame.bytes.get(..frame.len).unwrap_or_default()).await
+                && write_all(socket, b"\r\n").await
+        })
+        .await;
+        let len = frame.len as u64;
+        give_back(frame);
+        if !matches!(took, Ok(true)) {
+            break;
+        }
+        sent += 1;
+        bytes += len;
+    }
+    (sent, bytes)
+}

@@ -67,7 +67,7 @@ name = "climate-probe"
 required-features = ["nano"]
 
 [[bin]]
-name = "climate-page"
+name = "room-page"
 required-features = ["nano"]
 
 [lints]

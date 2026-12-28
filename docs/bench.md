@@ -47,7 +47,7 @@ A board with no bootloader yet gets one with any ESP-IDF v5.5.7 build: `idf.py b
 
 ## Updating over the network
 
-`climate-page` on the ESP32-P4-NANO takes signed updates of itself. Set the board up over USB once:
+`room-page` on the ESP32-P4-NANO takes signed updates of itself. Set the board up over USB once:
 
 1. Make the signing key: `pwsh scripts/update.ps1 -NewKey`. Keep a copy of it: without it, the board takes a program only over USB.
 1. Build the bootloader and the partition table with two program slots: `sh scripts/bootloader.sh`. This bootloader goes back to the old program when a new one resets before it has shown that it works.
@@ -57,7 +57,7 @@ A board with no bootloader yet gets one with any ESP-IDF v5.5.7 build: `idf.py b
 From then on:
 
 ```sh
-pwsh scripts/update.ps1 -Program climate-page -Address <address>
+pwsh scripts/update.ps1 -Program room-page -Address <address>
 ```
 
 The board takes only a newer version, so commit first: the version counts commits. It restarts into the new program within seconds. The script then sees that it answers, opens its page, and after 30 seconds tells the board to keep it. If that does not happen within 5 minutes, or the program crashes first, the old one comes back. Only a program that hangs before it starts its watchdog needs the power cut for that.
