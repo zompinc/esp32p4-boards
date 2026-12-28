@@ -2,11 +2,16 @@
 //! ESP32-P4-NANO reads, as a page for a phone or PC on the same network:
 //! `http://<address>/`. The page follows the readings, and says so when they
 //! stop. `/reading` has the last one as JSON. The sensor is wired as
-//! `docs/bench.md` says; of two, the page shows the one at `0x44`.
+//! `docs/bench.md` says; of two, the page shows the first to answer, until
+//! the next start.
 //!
-//! Anyone on the network can read it, and nothing can be changed through it.
-//! A watchdog restarts the board when the program stops, as after a panic:
-//! `network` says how a host can cause one. It warns nobody by itself.
+//! Anyone on the network can read it, as can a web site that someone there
+//! opens and that points its own name at the board. Nothing can be changed
+//! through it.
+//!
+//! A watchdog restarts the board when the program stops, as after a panic
+//! (`network` says how a host can cause one), or when the cable is in and no
+//! address comes. It warns nobody by itself.
 
 #![no_std]
 #![no_main]
@@ -40,6 +45,9 @@ const LOG_EVERY: u32 = 30;
 /// How long the program may stop before the chip restarts.
 const WATCHDOG: esp_hal::time::Duration = esp_hal::time::Duration::from_secs(10);
 
+/// How long the board may have a link and no address before it restarts.
+const OFFLINE: Duration = Duration::from_secs(5 * 60);
+
 /// The last reading, and when it was taken.
 static LAST: Mutex<CriticalSectionRawMutex, Cell<Option<(Instant, Reading)>>> =
     Mutex::new(Cell::new(None));
@@ -66,9 +74,16 @@ async fn main(spawner: Spawner) {
 
     let mut ticker = Ticker::every(EVERY);
     let mut answered = None;
+    let mut address = None;
+    let mut online = Instant::now();
     for count in (0..LOG_EVERY).cycle() {
-        rtc.rwdt.feed();
-        let reading = read(&mut bus);
+        if stack.is_config_up() || !stack.is_link_up() {
+            online = Instant::now();
+        }
+        if online.elapsed() < OFFLINE {
+            rtc.rwdt.feed();
+        }
+        let reading = read(&mut bus, &mut address);
         if let Some(reading) = reading {
             LAST.lock(|last| last.set(Some((Instant::now(), reading))));
         }
@@ -83,17 +98,23 @@ async fn main(spawner: Spawner) {
     }
 }
 
-/// The first sensor's reading.
-fn read(bus: &mut Bus<'_>) -> Option<Reading> {
-    ADDRESSES
-        .into_iter()
-        .find_map(|address| match bus.read(address) {
-            Ok(reading) => reading,
-            Err(error) => {
-                warn!("{address:#x}: {error:?}");
-                None
+/// The reading of the sensor at `known`, or while none is, of the first that
+/// answers. It is never another's, which may be in another place.
+fn read(bus: &mut Bus<'_>, known: &mut Option<u8>) -> Option<Reading> {
+    for address in ADDRESSES {
+        if known.is_some_and(|known| known != address) {
+            continue;
+        }
+        match bus.read(address) {
+            Ok(Some(reading)) => {
+                *known = Some(address);
+                return Some(reading);
             }
-        })
+            Ok(None) => {}
+            Err(error) => warn!("{address:#x}: {error:?}"),
+        }
+    }
+    None
 }
 
 /// Serve one client after another. A browser opens several connections at
@@ -119,7 +140,10 @@ async fn serve(stack: Stack<'static>) {
                 http::answer(&mut socket, "200 OK", "application/json", body.as_bytes()).await;
             }
             Some(_) => http::not_found(&mut socket).await,
-            None => {}
+            None => {
+                http::refuse(&mut socket).await;
+                continue;
+            }
         }
         http::finish(&mut socket).await;
     }

@@ -85,6 +85,15 @@ pub async fn not_found(socket: &mut TcpSocket<'_>) {
     answer(socket, "404 Not Found", "text/plain", b"Not found\n").await;
 }
 
+/// End a connection whose client asked nothing we answer. It gets no time:
+/// one that never answers would hold the socket.
+pub async fn refuse(socket: &mut TcpSocket<'_>) {
+    socket.abort();
+    with_timeout(Duration::from_millis(100), socket.flush())
+        .await
+        .ok();
+}
+
 /// Close the connection. The caller then drops the socket, whatever its
 /// state.
 pub async fn finish(socket: &mut TcpSocket<'_>) {

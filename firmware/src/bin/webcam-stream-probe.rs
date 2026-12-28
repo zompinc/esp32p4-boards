@@ -320,11 +320,13 @@ async fn serve(stack: Stack<'static>, code: u32) {
     loop {
         let mut socket = TcpSocket::new(stack, rx, tx);
         let mut line = [0; http::LINE_BYTES];
-        if let Some(path) = http::request(&mut socket, PORT, &mut line).await {
-            match size(path, code) {
-                Some(size) => stream_to(&mut socket, size).await,
-                None => http::not_found(&mut socket).await,
-            }
+        let Some(path) = http::request(&mut socket, PORT, &mut line).await else {
+            http::refuse(&mut socket).await;
+            continue;
+        };
+        match size(path, code) {
+            Some(size) => stream_to(&mut socket, size).await,
+            None => http::not_found(&mut socket).await,
         }
         http::finish(&mut socket).await;
     }

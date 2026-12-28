@@ -21,27 +21,29 @@ footer{color:var(--soft);font-size:13px}
 <p id="s" role="status">Waiting for a reading</p>
 <footer id="v"></footer>
 <script>
-// When the last reading was taken, by this device's clock.
-let taken = 0, why = "", busy = false;
+// When the last reading was taken, by this device's two clocks: one can be
+// set back, the other can stop while the device sleeps.
+let taken = null, why = "", busy = false;
 const $ = id => document.getElementById(id);
+const now = () => [Date.now(), performance.now()];
 const ago = s => s < 100 ? s + " s" : s < 6000 ? Math.round(s / 60) + " min" : Math.round(s / 3600) + " h";
 function show() {
-  const age = Math.max(0, Math.round((Date.now() - taken) / 1000));
+  const age = taken && Math.round(Math.max(...now().map((t, i) => t - taken[i])) / 1000);
   const old = !taken || age > 15;
   document.body.className = old ? "old" : "";
   $("s").textContent = !taken ? (why || "Waiting for a reading")
     : old ? (why || "No new reading") + ". Last reading " + ago(age) + " ago" : "Live";
-  document.title = old ? "No reading" : $("t").textContent + "\u00b0 " + $("h").textContent + "%";
 }
 async function get() {
   if (busy) return;
   busy = true;
+  const asked = now();
   try {
     const r = await (await fetch("/reading", { signal: AbortSignal.timeout(4000) })).json();
     why = "The sensor does not answer";
     $("v").textContent = r.version;
     if (r.celsius != null) {
-      taken = Date.now() - r.age_ms;
+      taken = asked.map(t => t - r.age_ms);
       $("t").textContent = r.celsius.toFixed(1);
       $("h").textContent = r.humidity.toFixed(0);
     }
