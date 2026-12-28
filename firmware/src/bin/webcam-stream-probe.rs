@@ -5,8 +5,8 @@
 //! `http://<address>:8080/<code>/<height>`, for 640x480 or 1920x1080. The
 //! code is new each start and the console shows it, so that the camera is not
 //! open to all of the network. For a network you trust: nothing is encrypted,
-//! so who sees the traffic sees the code and the pictures, and `network` says
-//! how any host can stop the board.
+//! so who sees the traffic sees the code and the pictures, any host can keep
+//! the one connection busy, and `network` says how one can stop the board.
 //!
 //! The camera has the second core to itself, and the network the first. The
 //! newest whole frame goes next: one that ends before the last was taken
@@ -28,6 +28,7 @@ use embassy_sync::{
 use embassy_time::{Duration, Instant, with_timeout};
 use esp_backtrace as _;
 use esp_hal::{
+    delay::Delay,
     psram::{Psram, PsramConfig},
     rng::{Trng, TrngSource},
     system::Stack as CoreStack,
@@ -134,13 +135,24 @@ async fn main(spawner: Spawner) {
     // stack shows the network what it drew.
     let source = TrngSource::new(peripherals.RNG, peripherals.ADC1);
     let code = match Trng::try_new() {
-        Ok(random) => random.random(),
+        Ok(random) => gather(&random),
         Err(error) => panic!("random numbers: {error:?}"),
     };
     let stack = network::start(spawner, peripherals.ETH, ethernet_pins!(peripherals));
     drop(source);
     info!("once there is an address: http://<address>:{PORT}/{code:08x}/480, or /1080");
     serve(stack, code).await;
+}
+
+/// A random word, from many: the generator starts with little or no noise
+/// from the source, and gives words faster than noise comes in.
+fn gather(random: &Trng) -> u32 {
+    let delay = Delay::new();
+    delay.delay_millis(10);
+    (0..64).fold(0, |word: u32, _| {
+        delay.delay_micros(100);
+        word.rotate_left(1) ^ random.random()
+    })
 }
 
 /// `pages` as plain bytes.
