@@ -25,10 +25,10 @@ static DMA: ConstStaticCell<EthernetDmaStorage<10, 10>> =
     ConstStaticCell::new(EthernetDmaStorage::new());
 /// The longest an address is kept without asking for it again.
 const LEASE: Duration = Duration::from_secs(60 * 60);
-/// The sockets a program can have open at once.
+/// The sockets a program can have open at once, besides `update`'s.
 pub const SOCKETS_FREE: usize = 4;
-/// The DHCP client's socket and the program's.
-static SOCKETS: StaticCell<StackResources<{ 1 + SOCKETS_FREE }>> = StaticCell::new();
+/// The DHCP client's socket, `update`'s and the program's.
+static SOCKETS: StaticCell<StackResources<{ 2 + SOCKETS_FREE }>> = StaticCell::new();
 
 /// Take [`EthernetPins`] out of esp-hal's `Peripherals`.
 #[macro_export]

@@ -28,6 +28,11 @@ function Invoke-Update {
 if ($NewKey) {
   New-Item -ItemType Directory -Force (Split-Path $updateKey) | Out-Null
   Invoke-Update new-key $updateKey
+  if ($IsWindows) {
+    # The folder's permissions can let other accounts read it.
+    icacls $updateKey /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null
+    if ($LASTEXITCODE) { throw "could not make $updateKey private" }
+  }
   "the key is $updateKey; keep a copy of it"
   return
 }
