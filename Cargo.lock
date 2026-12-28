@@ -1030,6 +1030,7 @@ version = "0.0.0"
 dependencies = [
  "bytemuck",
  "embassy-executor",
+ "embassy-futures",
  "embassy-net",
  "embassy-time",
  "esp-backtrace",
@@ -1038,6 +1039,7 @@ dependencies = [
  "esp-log",
  "esp-rtos",
  "esp32p4-boards",
+ "heapless",
  "log",
  "nerdbank-gitversioning",
  "static_cell",
