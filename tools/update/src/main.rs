@@ -57,9 +57,13 @@ fn new_key(file: &str) -> Result<()> {
     options.write(true).create(true).truncate(false);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
+    let mut opened = options
         .open(file)
-        .and_then(|mut file| file.write_all(Zeroizing::new(hex(&*seed)).as_bytes()))
+        .with_context(|| format!("writing {file}"))?;
+    #[cfg(unix)]
+    opened.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    opened
+        .write_all(Zeroizing::new(hex(&*seed)).as_bytes())
         .with_context(|| format!("writing {file}"))?;
     let public = format!("{file}.pub");
     fs::write(&public, hex(&public_key(&seed))).with_context(|| format!("writing {public}"))
@@ -121,7 +125,7 @@ fn keep(address: SocketAddr, version: u64, key: &[u8; 32]) -> Result<()> {
             );
         }
         open_page(address);
-        let proof = prove(&keep_message(&greeting.challenge, version), key);
+        let proof = prove(&keep_message(&greeting), key);
         let sent = board.write_all(&[&[KEEP], &proof[..]].concat());
         match sent.map_err(Into::into).and_then(|()| answer(&mut board)) {
             Ok(answer) if answer == "kept" => {
@@ -145,7 +149,7 @@ fn open_page(mut address: SocketAddr) {
     if page.set_read_timeout(wait).is_ok()
         && write!(page, "GET / HTTP/1.0\r\nHost: {}\r\n\r\n", address.ip()).is_ok()
     {
-        page.take(1 << 16).read_to_end(&mut Vec::new()).ok();
+        page.read_exact(&mut [0]).ok();
     }
 }
 

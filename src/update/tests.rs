@@ -168,6 +168,10 @@ fn start(mut board: &mut Mock) -> Result<Option<(usize, u8)>, Cut> {
     let slot = chosen.map_or(0, |(_, (sequence, _))| {
         (sequence.wrapping_sub(1) % 2) as usize
     });
+    if chosen.is_none() {
+        board.erase(Part::Records, 0)?;
+        board.write(Part::Records, 0, &record(1, 2))?;
+    }
     if let Some((index, (sequence, 0))) = chosen {
         let at = u32::try_from(index).unwrap() * SECTOR;
         board.erase(Part::Records, at)?;
@@ -355,7 +359,10 @@ fn cut_everywhere(board: &Mock, booted: usize) -> usize {
         assert_eq!(start(board)?, Some((1 - booted, 2)));
         // From here the update may stay, whether the write ends or not.
         *kept = true;
-        Updates::over(board, 1 - booted).keep()?;
+        match Updates::over(board, 1 - booted).keep() {
+            Err(Error::Flash(cut)) => return Err(cut),
+            kept => kept.unwrap(),
+        }
         Ok(())
     };
     for cut in 0.. {

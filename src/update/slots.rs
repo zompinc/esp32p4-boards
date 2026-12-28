@@ -131,20 +131,18 @@ impl<F: Flash> Slots<F> {
         })
     }
 
-    /// Keep the program that runs, if it is on trial.
+    /// Keep the program that is on trial.
     pub fn keep(&mut self) -> Result<(), F::Error> {
-        if self.state()? == State::OnTrial
-            && let Some((index, record)) = selected(self.records()?)
-        {
-            self.put(
-                index,
-                Record {
-                    state: VALID,
-                    ..record
-                },
-            )?;
-        }
-        Ok(())
+        let Some((index, record)) = selected(self.records()?) else {
+            return Ok(());
+        };
+        self.put(
+            index,
+            Record {
+                state: VALID,
+                ..record
+            },
+        )
     }
 
     /// Leave no record that starts the spare slot, and one that starts this
@@ -171,15 +169,8 @@ impl<F: Flash> Slots<F> {
                 index
             }
         };
-        let other = 1 - own;
-        if records
-            .get(other)
-            .copied()
-            .flatten()
-            .is_some_and(Record::starts)
-        {
-            self.flash.erase(Part::Records, sector(other))?;
-        }
+        // Whatever it says: a damaged one may be half of one that starts.
+        self.flash.erase(Part::Records, sector(1 - own))?;
         Ok(())
     }
 

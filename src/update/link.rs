@@ -77,10 +77,13 @@ pub fn install_message(
     message(INSTALL_TAG, challenge, header)
 }
 
-/// What the PC signs to keep the program of `version`.
+/// What the PC signs to keep the program that sent `greeting`.
 #[must_use]
-pub fn keep_message(challenge: &Challenge, version: u64) -> [u8; 56] {
-    message(KEEP_TAG, challenge, &version.to_le_bytes())
+pub fn keep_message(greeting: &Greeting) -> [u8; 72] {
+    let mut subject = [0; 24];
+    subject[..16].copy_from_slice(&greeting.product);
+    subject[16..].copy_from_slice(&greeting.version.to_le_bytes());
+    message(KEEP_TAG, &greeting.challenge, &subject)
 }
 
 fn message<const N: usize>(tag: [u8; 16], challenge: &Challenge, subject: &[u8]) -> [u8; N] {
@@ -131,11 +134,31 @@ mod tests {
     #[test]
     fn a_proof_is_for_one_message_and_key() {
         let (seed, keys) = ([7; 32], [public_key(&[7; 32])]);
-        let message = keep_message(&[1; 32], 5);
+        let greeting = Greeting {
+            product: [1; 16],
+            version: 5,
+            on_trial: true,
+            challenge: [1; 32],
+        };
+        let message = keep_message(&greeting);
         let proof = prove(&message, &seed);
         assert!(proven(&message, &proof, &keys));
-        assert!(!proven(&keep_message(&[2; 32], 5), &proof, &keys));
-        assert!(!proven(&keep_message(&[1; 32], 6), &proof, &keys));
+        for other in [
+            Greeting {
+                product: [2; 16],
+                ..greeting
+            },
+            Greeting {
+                version: 6,
+                ..greeting
+            },
+            Greeting {
+                challenge: [2; 32],
+                ..greeting
+            },
+        ] {
+            assert!(!proven(&keep_message(&other), &proof, &keys));
+        }
         assert!(!proven(&message, &proof, &[public_key(&[8; 32])]));
         assert!(!proven(&message, &proof, &[]));
     }

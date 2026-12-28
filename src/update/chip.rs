@@ -54,7 +54,7 @@ impl<'d> Updates<ChipFlash<'d>> {
     ///
     /// # Errors
     ///
-    /// The flash failed, or the board has no two slots, or does not run from
+    /// The flash failed, or the board has not two slots, or does not run from
     /// one of them.
     pub fn new(flash: FLASH<'d>) -> Result<Self, partitions::Error> {
         let mut flash =
@@ -70,6 +70,14 @@ impl<'d> Updates<ChipFlash<'d>> {
             find(PartitionType::App(AppPartitionSubType::Ota0))?,
             find(PartitionType::App(AppPartitionSubType::Ota1))?,
         ];
+        // The bootloader counts the slots, and the records' numbers go by that.
+        let count = table
+            .iter()
+            .filter(|entry| entry.raw_type() == 0 && entry.raw_subtype() & 0xF0 == 0x10)
+            .count();
+        if count != slots.len() {
+            return Err(partitions::Error::Invalid);
+        }
         let records = find(PartitionType::Data(DataPartitionSubType::Ota))?;
         let booted = table
             .booted_partition()?

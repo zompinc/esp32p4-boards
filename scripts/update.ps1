@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/build.ps1"
 $root = Split-Path $PSScriptRoot
 $target = [regex]::Match((rustc -vV | Out-String), 'host: (\S+)').Groups[1].Value
-# Built without the key near: a dependency's build script could read it.
+# Built first, so the key is in nothing a dependency's build script is given.
 cargo build --quiet --release -p update --target $target --manifest-path "$root/Cargo.toml"
 if ($LASTEXITCODE) { throw 'the update tool did not build' }
 function Invoke-Update {

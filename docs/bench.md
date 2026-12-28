@@ -60,7 +60,7 @@ From then on:
 pwsh scripts/update.ps1 -Program climate-page -Address <address>
 ```
 
-The board takes only a newer version, so commit first: the version counts commits. It restarts into the new program within seconds. The script then sees that it answers, opens its page, and tells the board to keep it. If that does not happen within 5 minutes, or the program crashes first, the old one comes back. Only a program that hangs before it starts its watchdog needs the power cut for that.
+The board takes only a newer version, so commit first: the version counts commits. It restarts into the new program within seconds. The script then sees that it answers, opens its page, and after 30 seconds tells the board to keep it. If that does not happen within 5 minutes, or the program crashes first, the old one comes back. Only a program that hangs before it starts its watchdog needs the power cut for that.
 
 A program on another branch can have a lower version. Write that one over USB.
 

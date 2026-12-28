@@ -134,9 +134,13 @@ impl<F: Flash> Updates<F> {
     ///
     /// # Errors
     ///
-    /// The flash failed.
-    pub fn keep(&mut self) -> Result<(), F::Error> {
-        self.0.keep()
+    /// The flash failed, or the bootloader would not have gone back.
+    pub fn keep(&mut self) -> Result<(), Error<F::Error>> {
+        match self.state().map_err(Error::Flash)? {
+            State::Kept => Ok(()),
+            State::OnTrial => self.0.keep().map_err(Error::Flash),
+            State::NoWayBack => Err(Error::NoWayBack),
+        }
     }
 
     /// Check an update's `header`, and the `proof` that the key's owner asks

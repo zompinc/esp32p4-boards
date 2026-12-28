@@ -7,12 +7,13 @@
 //!
 //! An update is on trial until the program has called [`works`] and the
 //! key's owner, who can tell only through this port, then says to keep it. So
-//! what stays has shown that it can be updated again. [`healthy`] is false
+//! what stays still answers here, with the right key. [`healthy`] is false
 //! once that has not happened within [`TRIAL`]: the program then stops
 //! feeding its watchdog, and the bootloader goes back to the one before.
 //!
-//! One connection is served at a time, so any host on the network can be in
-//! the way, for [`PATIENCE`] at a time.
+//! One connection is served at a time, for up to about twice [`PATIENCE`]
+//! before it has proved anything. So a host on the network that keeps
+//! connecting can keep updates out, and have one on trial undone.
 
 use core::{
     fmt::Write as _,
@@ -40,6 +41,8 @@ use crate::{
 
 /// How long an update may take to be kept.
 pub const TRIAL: Duration = Duration::from_secs(5 * 60);
+/// How long it runs before it can be kept, to see it through its start.
+const SETTLED: Duration = Duration::from_secs(30);
 /// How long an image may take to arrive.
 const ARRIVAL: Duration = Duration::from_secs(2 * 60);
 /// This program's version, as updates carry it.
@@ -176,7 +179,9 @@ async fn serve(stack: Stack<'static>, mut receiver: Receiver) {
             Ok(Done::Kept) => writeln!(line, "kept"),
             Err(Stop::Gone) => writeln!(line, "refused: too slow, or gone"),
             Err(Stop::Unknown) => writeln!(line, "refused: not a request"),
-            Err(Stop::NotYet) => writeln!(line, "not yet: it has not shown that it works"),
+            Err(Stop::NotYet) => {
+                writeln!(line, "not yet: it has not run and worked for long enough")
+            }
             Err(Stop::Update(error)) => writeln!(line, "refused: {error:?}"),
         };
         info!("update: {}", line.trim_end());
@@ -207,7 +212,7 @@ enum Stop {
     Gone,
     /// What came is no request.
     Unknown,
-    /// The program on trial has not called [`works`].
+    /// The program on trial has not called [`works`], or just started.
     NotYet,
     Update(Error<FlashError>),
 }
@@ -234,6 +239,8 @@ impl Receiver {
         Sha256::new()
             .chain_update(self.secret)
             .chain_update(self.connections.to_le_bytes())
+            // In case the random numbers are the last start's.
+            .chain_update(Instant::now().as_ticks().to_le_bytes())
             .finalize()
             .into()
     }
@@ -265,7 +272,7 @@ impl Receiver {
             .await
             .unwrap_or(Err(Stop::Gone))?;
         if request == link::KEEP {
-            return self.keep(&greeting.challenge, &proof);
+            return self.keep(&greeting, &proof);
         }
 
         let program = Program {
@@ -296,15 +303,15 @@ impl Receiver {
     }
 
     /// Keep the program, if the key's owner says so and it works.
-    fn keep(&mut self, challenge: &Challenge, proof: &[u8; PROOF_SIZE]) -> Result<Done, Stop> {
-        let message = link::keep_message(challenge, VERSION);
+    fn keep(&mut self, greeting: &Greeting, proof: &[u8; PROOF_SIZE]) -> Result<Done, Stop> {
+        let message = link::keep_message(greeting);
         if !link::proven(&message, proof, KEY.as_slice()) {
             return Err(Error::NotAsked.into());
         }
-        if !WORKS.load(Ordering::Relaxed) {
+        if !WORKS.load(Ordering::Relaxed) || Instant::now().as_ticks() < SETTLED.as_ticks() {
             return Err(Stop::NotYet);
         }
-        self.updates.keep().map_err(Error::Flash)?;
+        self.updates.keep()?;
         ON_TRIAL.store(false, Ordering::Relaxed);
         Ok(Done::Kept)
     }
