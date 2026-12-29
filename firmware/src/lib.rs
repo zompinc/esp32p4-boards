@@ -11,6 +11,8 @@ pub mod code;
 #[cfg(feature = "nano")]
 pub mod http;
 #[cfg(feature = "nano")]
+pub mod microphone;
+#[cfg(feature = "nano")]
 pub mod network;
 #[cfg(feature = "nano")]
 pub mod random;

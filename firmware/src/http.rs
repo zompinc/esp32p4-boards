@@ -35,6 +35,26 @@ pub async fn request<'a>(
         .next()
 }
 
+/// Wait for a client on `port`, and see what `find` makes of the path it
+/// asks for. `None` if that is nothing: the client has its answer then.
+pub async fn client<T>(
+    socket: &mut TcpSocket<'_>,
+    port: u16,
+    find: impl FnOnce(&str) -> Option<T>,
+) -> Option<T> {
+    let mut line = [0; LINE_BYTES];
+    let Some(path) = request(socket, port, &mut line).await else {
+        refuse(socket).await;
+        return None;
+    };
+    let found = find(path);
+    if found.is_none() {
+        not_found(socket).await;
+        finish(socket).await;
+    }
+    found
+}
+
 /// Read a request up to its blank line, keeping what fits `line` of its
 /// first: how much that is. Closing with some of it unread could reset the
 /// connection before the client has the answer.

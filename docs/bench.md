@@ -66,7 +66,7 @@ A program on another branch can have a lower version, and one of another name is
 
 ## The webcam's address
 
-`room-page` shows a USB webcam's pictures only at an address with a secret code, which the console shows at the start: `http://<address>:8080/<code>/480`, or `/1080`. The board makes the code at its first start and keeps it in the partition table's `code` partition, so a board with an older table needs `partition-table.bin` written again. Without that partition the code changes each start. For a new code, erase it: `python -m esptool --chip esp32p4 -p <port> erase-region 0x810000 0x1000`.
+`room-page` shows a USB webcam's pictures only at an address with a secret code, which the console shows at the start: `http://<address>:8080/<code>/480`, or `/1080`. The sound of its microphone, if it has a USB Audio 1.0 one, is a WAV stream with the same code: `http://<address>:8081/<code>/sound`. Each serves one client at a time. The board makes the code at its first start and keeps it in the partition table's `code` partition, so a board with an older table needs `partition-table.bin` written again. Without that partition the code changes each start. For a new code, erase it: `python -m esptool --chip esp32p4 -p <port> erase-region 0x810000 0x1000`.
 
 Whoever has the address can watch, and nothing is encrypted.
 
