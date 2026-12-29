@@ -6,10 +6,9 @@ use core::fmt::Write;
 
 use embassy_net::tcp::TcpSocket;
 use embassy_time::{Duration, with_timeout};
+pub use esp32p4_boards::network::{PATIENCE, finish, write_all};
 use log::warn;
 
-/// How long a client may take to ask, to take an answer, and to go.
-pub const PATIENCE: Duration = Duration::from_secs(5);
 /// The longest request line read, method and version included.
 pub const LINE_BYTES: usize = 128;
 
@@ -112,23 +111,4 @@ pub async fn refuse(socket: &mut TcpSocket<'_>) {
     with_timeout(Duration::from_millis(100), socket.flush())
         .await
         .ok();
-}
-
-/// Close the connection. The caller then drops the socket, whatever its
-/// state.
-pub async fn finish(socket: &mut TcpSocket<'_>) {
-    socket.close();
-    // Whether the client saw the end is its own concern.
-    with_timeout(PATIENCE, socket.flush()).await.ok();
-}
-
-/// Whether the client took all of `bytes`.
-pub async fn write_all(socket: &mut TcpSocket<'_>, mut bytes: &[u8]) -> bool {
-    while !bytes.is_empty() {
-        match socket.write(bytes).await {
-            Ok(written) if written > 0 => bytes = bytes.get(written..).unwrap_or_default(),
-            _ => return false,
-        }
-    }
-    true
 }

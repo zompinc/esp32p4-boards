@@ -7,13 +7,14 @@
 #![no_main]
 
 use embassy_executor::Spawner;
-use embassy_net::tcp::TcpSocket;
+use embassy_net::{StackResources, tcp::TcpSocket};
 use embassy_time::{Duration, Instant, with_timeout};
 use esp_backtrace as _;
 use esp_hal::timer::timg::TimerGroup;
-use esp32p4_boards_firmware::{banner, ethernet_pins, init, network};
+use esp32p4_boards::{ethernet_pins, network};
+use esp32p4_boards_firmware::{banner, init};
 use log::{info, warn};
-use static_cell::ConstStaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -23,6 +24,8 @@ const RUN: Duration = Duration::from_secs(5);
 /// unfinished holds it for the 10 s of the socket's own timeout first.
 const DEADLINE: Duration = Duration::from_secs(15);
 
+/// The DHCP client's and the program's.
+static SOCKETS: StaticCell<StackResources<2>> = StaticCell::new();
 static RX: ConstStaticCell<[u8; 1024]> = ConstStaticCell::new([0; 1024]);
 static TX: ConstStaticCell<[u8; 32 * 1024]> = ConstStaticCell::new([0; 32 * 1024]);
 
@@ -33,7 +36,12 @@ async fn main(spawner: Spawner) {
     banner("ethernet-probe");
     esp_rtos::start(TimerGroup::new(peripherals.TIMG0).timer0);
 
-    let stack = network::start(spawner, peripherals.ETH, ethernet_pins!(peripherals));
+    let stack = network::start(
+        spawner,
+        peripherals.ETH,
+        ethernet_pins!(peripherals),
+        SOCKETS.init(StackResources::new()),
+    );
 
     let (rx, tx) = (RX.take(), TX.take());
     loop {

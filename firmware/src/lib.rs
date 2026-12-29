@@ -13,12 +13,6 @@ pub mod http;
 #[cfg(feature = "nano")]
 pub mod microphone;
 #[cfg(feature = "nano")]
-pub mod network;
-#[cfg(feature = "nano")]
-pub mod random;
-#[cfg(feature = "nano")]
-pub mod update;
-#[cfg(feature = "nano")]
 pub mod webcam;
 
 use esp_hal::{peripherals::Peripherals, time::Instant};

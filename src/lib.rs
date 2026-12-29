@@ -17,6 +17,10 @@ mod cache_lines;
 #[cfg(any(test, feature = "usb-host"))]
 pub mod exposure;
 pub mod nano;
+#[cfg(feature = "network")]
+pub mod network;
+#[cfg(feature = "network")]
+pub mod random;
 #[cfg(feature = "update-core")]
 pub mod update;
 #[cfg(feature = "usb-host")]

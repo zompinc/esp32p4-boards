@@ -6,7 +6,7 @@ use esp_bootloader_esp_idf::partitions::{
     self, FlashStorage, PARTITION_TABLE_MAX_LEN, read_partition_table,
 };
 
-use crate::random;
+use esp32p4_boards::random;
 
 /// Where [`Code::kept`] keeps it: this partition's first bytes.
 const PARTITION: &str = "code";

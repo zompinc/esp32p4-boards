@@ -26,6 +26,17 @@ esp-bootloader-esp-idf = { version = "0.7", features = ["esp32p4", "unstable-hal
 # Signs and checks what the PC asks of the board: the version ab-boot uses.
 ed25519-dalek = { version = "3.0", default-features = false, optional = true }
 
+# The IP stack and its tasks, on an executor the program brings.
+embassy-executor = { version = "0.10", optional = true }
+embassy-net = { version = "0.9", features = ["auto-icmp-echo-reply", "dhcpv4", "medium-ethernet", "tcp"], optional = true }
+embassy-time = { version = "0.5", optional = true }
+static_cell = { version = "2.1", optional = true }
+log = { version = "0.4", optional = true }
+# The update server's answers.
+heapless = { version = "0.9", optional = true }
+# Secrets from the random number generator.
+sha2 = { version = "0.11", default-features = false, optional = true }
+
 # esp-hal asks a zero-filled RAM static to be `Zeroable`.
 bytemuck = { version = "1.25", optional = true }
 
@@ -38,8 +49,20 @@ ab-boot = { git = "https://github.com/zompinc/ab-boot", rev = "28efba1", feature
 usb-host = ["dep:esp-hal", "dep:usb-host", "dep:bytemuck"]
 # Boards' Ethernet on esp-hal's driver.
 ethernet = ["dep:esp-hal"]
+# An IP stack on it, for embassy programs.
+network = [
+  "ethernet",
+  "dep:embassy-executor",
+  "dep:embassy-net",
+  "dep:embassy-time",
+  "dep:log",
+  "dep:sha2",
+  "dep:static_cell",
+]
 # Signed updates of the program, into the slot it does not run from.
 update = ["update-core", "dep:esp-hal", "dep:esp-bootloader-esp-idf"]
+# Those, taken from the network.
+update-server = ["network", "update", "dep:heapless"]
 # Their logic without the chip: for the PC's side, and for tests.
 update-core = ["dep:ab-boot", "dep:ed25519-dalek"]
 

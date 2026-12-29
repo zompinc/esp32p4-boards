@@ -1,9 +1,8 @@
 //! Takes signed updates of the program over the network, on TCP port
 //! [`PORT`]: `tools/update` sends them, and [`link`] says how the two talk.
 //!
-//! The key is built in: `UPDATE_PUBLIC_KEY`, 64 hex digits, when the program
-//! is built. Without it the program takes no updates, and one that came as an
-//! update does not stay.
+//! The key is built into the program, with its [`Product`]. Without one the
+//! program takes no updates, and one that came as an update does not stay.
 //!
 //! An update is on trial until the program has called [`works`] and the
 //! key's owner, who can tell only through this port, then says to keep it. So
@@ -20,22 +19,22 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use ab_boot::update::{HEADER_SIZE, PublicKey};
+use ab_boot::update::HEADER_SIZE;
 use embassy_executor::Spawner;
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::peripherals::FLASH;
-pub use esp32p4_boards::update::link::PORT;
-use esp32p4_boards::update::{
-    ChipFlash, Error, Flash, Program, State, Updates,
-    link::{self, Challenge, Greeting, PROOF_SIZE},
-};
 use log::{info, warn};
 use sha2::{Digest as _, Sha256};
 use static_cell::ConstStaticCell;
 
+pub use super::link::PORT;
+use super::{
+    ChipFlash, Error, Flash, Product, Program, State, Updates,
+    link::{self, Challenge, Greeting, PROOF_SIZE},
+};
 use crate::{
-    http::{PATIENCE, finish, write_all},
+    network::{PATIENCE, finish, write_all},
     random,
 };
 
@@ -45,70 +44,17 @@ pub const TRIAL: Duration = Duration::from_secs(5 * 60);
 const SETTLED: Duration = Duration::from_secs(30);
 /// How long an image may take to arrive.
 const ARRIVAL: Duration = Duration::from_secs(2 * 60);
-/// This program's version, as updates carry it.
-pub const VERSION: u64 = match u64::from_str_radix(env!("FIRMWARE_VERSION_NUMBER"), 10) {
-    Ok(version) => version,
-    Err(_) => panic!("FIRMWARE_VERSION_NUMBER is not a number"),
-};
-const KEY: Option<PublicKey> = match option_env!("UPDATE_PUBLIC_KEY") {
-    // Version 0 would take every update ever signed.
-    Some(_) if VERSION == 0 => panic!("no version from git, so no updates"),
-    Some(text) => Some(key(text.as_bytes())),
-    None => None,
-};
 
 static RX: ConstStaticCell<[u8; 8 * 1024]> = ConstStaticCell::new([0; 8 * 1024]);
 static ON_TRIAL: AtomicBool = AtomicBool::new(false);
 static WORKS: AtomicBool = AtomicBool::new(false);
 
-/// Say which product a program is, for `tools/update` to read from it and for
-/// [`start`]: at most 16 bytes.
-#[macro_export]
-macro_rules! update_product {
-    ($name:literal) => {
-        #[expect(unsafe_code, reason = "the update tool finds these by name")]
-        // SAFETY: nothing else has these names.
-        #[unsafe(no_mangle)]
-        #[used]
-        static UPDATE_PRODUCT: [u8; 16] = $crate::update::product($name);
-        #[expect(unsafe_code, reason = "as above")]
-        // SAFETY: as above.
-        #[unsafe(no_mangle)]
-        #[used]
-        static UPDATE_VERSION: u64 = $crate::update::VERSION;
-    };
-}
-
-/// `name`, zero padded.
-#[must_use]
-pub const fn product(name: &str) -> [u8; 16] {
-    let (name, mut padded, mut at) = (name.as_bytes(), [0; 16], 0);
-    while at < name.len() {
-        padded[at] = name[at];
-        at += 1;
-    }
-    padded
-}
-
-/// A key from its hex digits.
-const fn key(text: &[u8]) -> PublicKey {
-    assert!(text.len() == 64, "UPDATE_PUBLIC_KEY is not 64 hex digits");
-    let (mut key, mut at) = ([0; 32], 0);
-    while at < 64 {
-        let digit = match text[at] {
-            digit @ b'0'..=b'9' => digit - b'0',
-            digit @ b'a'..=b'f' => digit - b'a' + 10,
-            digit @ b'A'..=b'F' => digit - b'A' + 10,
-            _ => panic!("UPDATE_PUBLIC_KEY is not 64 hex digits"),
-        };
-        key[at / 2] = key[at / 2] << 4 | digit;
-        at += 1;
-    }
-    key
-}
-
 /// Take updates for `product` from now on. It needs an
-/// `esp_hal::rng::TrngSource` while it starts.
+/// `esp_hal::rng::TrngSource` while it starts, and one of the stack's sockets.
+/// Call it once.
+///
+/// The program must also start a watchdog first of all, and feed it only while
+/// [`healthy`]: that is what undoes an update that does not work.
 ///
 /// # Panics
 ///
@@ -117,7 +63,7 @@ pub fn start(
     spawner: Spawner,
     stack: Stack<'static>,
     flash: FLASH<'static>,
-    product: &'static str,
+    product: &'static Product,
 ) {
     let opened = Updates::new(flash).and_then(|mut updates| Ok((updates.state()?, updates)));
     let (state, updates) = match opened {
@@ -135,13 +81,12 @@ pub fn start(
         }
         State::NoWayBack => warn!("no updates: the bootloader has no rollback"),
     }
-    if KEY.is_none() {
+    if product.key.is_none() {
         warn!("no updates: built without a key");
     }
     let receiver = Receiver {
         updates,
-        product: self::product(product),
-        name: product,
+        product,
         secret: random::secret(),
         connections: 0,
     };
@@ -156,7 +101,9 @@ pub fn works() {
     WORKS.store(true, Ordering::Relaxed);
 }
 
-/// Whether the program may go on: not once an update's trial has run out.
+/// Whether the program may go on: not once an update's trial has run out. It
+/// knows of a trial only once [`start`] has been called, and stops nothing
+/// itself.
 #[must_use]
 pub fn healthy() -> bool {
     !ON_TRIAL.load(Ordering::Relaxed) || Instant::now().as_ticks() < TRIAL.as_ticks()
@@ -225,8 +172,7 @@ impl From<Error<FlashError>> for Stop {
 
 struct Receiver {
     updates: Updates<ChipFlash<'static>>,
-    product: [u8; 16],
-    name: &'static str,
+    product: &'static Product,
     /// What the challenges are made from.
     secret: [u8; 32],
     connections: u64,
@@ -248,8 +194,8 @@ impl Receiver {
     /// Greet the PC and do what it asks.
     async fn answer(&mut self, socket: &mut TcpSocket<'_>) -> Result<Done, Stop> {
         let greeting = Greeting {
-            product: self.product,
-            version: VERSION,
+            product: self.product.padded_name(),
+            version: self.product.version,
             on_trial: ON_TRIAL.load(Ordering::Relaxed),
             challenge: self.challenge(),
         };
@@ -276,9 +222,9 @@ impl Receiver {
         }
 
         let program = Program {
-            product: self.name.as_bytes(),
-            version: VERSION,
-            keys: KEY.as_slice(),
+            product: self.product.name.as_bytes(),
+            version: self.product.version,
+            keys: self.product.key.as_slice(),
         };
         let mut install = self
             .updates
@@ -305,7 +251,7 @@ impl Receiver {
     /// Keep the program, if the key's owner says so and it works.
     fn keep(&mut self, greeting: &Greeting, proof: &[u8; PROOF_SIZE]) -> Result<Done, Stop> {
         let message = link::keep_message(greeting);
-        if !link::proven(&message, proof, KEY.as_slice()) {
+        if !link::proven(&message, proof, self.product.key.as_slice()) {
             return Err(Error::NotAsked.into());
         }
         if !WORKS.load(Ordering::Relaxed) || Instant::now().as_ticks() < SETTLED.as_ticks() {
