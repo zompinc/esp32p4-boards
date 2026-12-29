@@ -8,17 +8,18 @@ use std::process::Command;
 use nerdbank_gitversioning::{GitContext, GitEngine, VersionOracle};
 
 fn main() {
-    let version = nbgv_version().unwrap_or_else(|reason| {
+    let version = nbgv_version();
+    // 0 without a version we can trust: a program that takes updates then does
+    // not build.
+    let number = version.as_deref().ok().and_then(number).unwrap_or(0);
+    let version = version.unwrap_or_else(|reason| {
         // Not worth failing a build over, but worth saying why it looks odd.
         println!("cargo:warning=falling back to git describe: {reason}");
         git(&["describe", "--tags", "--always", "--dirty"])
             .unwrap_or_else(|| "0.0.0-unknown".to_owned())
     });
     println!("cargo:rustc-env=FIRMWARE_VERSION={version}");
-    println!(
-        "cargo:rustc-env=FIRMWARE_VERSION_NUMBER={}",
-        number(&version).unwrap_or(0)
-    );
+    println!("cargo:rustc-env=FIRMWARE_VERSION_NUMBER={number}");
 
     println!("cargo:rerun-if-changed=../version.json");
     // Rerun on a commit or checkout. In a worktree `.git` is a file, so ask
@@ -42,6 +43,10 @@ fn number(version: &str) -> Option<u64> {
 /// The version Nerdbank.GitVersioning calculates from `version.json` and the
 /// number of commits since it last changed.
 fn nbgv_version() -> Result<String, String> {
+    // Without the repository it calculates one all the same, too low.
+    if git(&["ls-files", "--error-unmatch", "../version.json"]).is_none() {
+        return Err("version.json is not in a git repository".to_owned());
+    }
     let context = GitContext::create(".", None, GitEngine::ReadOnly)
         .map_err(|e| format!("opening the repository: {e}"))?;
     let oracle =
