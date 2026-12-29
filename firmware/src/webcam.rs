@@ -43,6 +43,9 @@ use crate::{
 
 /// How long a camera that did not work is left alone.
 const RETRY: Duration = Duration::from_secs(10);
+/// How often a camera that stays plugged in may not work before the USB
+/// controller is started again.
+const FAILURES: u32 = 2;
 /// Where the pictures are served.
 pub const PORT: u16 = 8080;
 /// The frame sizes a client may ask for, by height.
@@ -140,7 +143,7 @@ pub fn start(
     }
     esp_rtos::start_second_core(cpu, CAMERA_STACK.take(), move || {
         match usb_host::start(usb, pool) {
-            Ok(mut usb) => camera(&mut usb),
+            Ok(usb) => camera(usb),
             Err(error) => error!("no camera: the USB controller: {error:?}"),
         }
         // The rest of the program goes on without one.
@@ -177,15 +180,40 @@ fn frame_memory(pages: &'static [Page]) -> &'static mut [u8] {
     }
 }
 
+/// Start the USB controller again, however often that takes.
+fn restart(host: usb_host::Host<'static>) -> usb_host::Host<'static> {
+    let mut parts = host.shutdown().unwrap_or_else(|parts| parts);
+    loop {
+        warn!("starting the USB controller again");
+        parts = match usb_host::restart(parts) {
+            Ok(host) => return host,
+            Err((error, parts)) => {
+                error!("the USB controller: {error:?}");
+                parts
+            }
+        };
+        let failed = Instant::now();
+        while failed.elapsed() < RETRY {
+            turn();
+        }
+    }
+}
+
 /// Wait for cameras, and stream each while a client wants it. It never
 /// returns, and waits in a loop: the second core does nothing else.
-fn camera(usb: &mut usb_host::Host<'static>) {
+fn camera(mut host: usb_host::Host<'static>) -> ! {
     info!("waiting for a camera");
     let mut tried = Instant::now();
     // The camera that is there is not asked about its exposure again.
     let mut spared = false;
+    let mut failures = 0;
     loop {
         turn();
+        if failures >= FAILURES {
+            host = restart(host);
+            failures = 0;
+        }
+        let usb = &mut host;
         let target = match usb_host::poll_port(usb) {
             // One that is there and did not work gets another chance: nobody
             // may be near to plug it in again.
@@ -195,6 +223,7 @@ fn camera(usb: &mut usb_host::Host<'static>) {
             PortEvent::Quiet => continue,
             event => {
                 spared = false;
+                failures = 0;
                 event
             }
         };
@@ -202,6 +231,7 @@ fn camera(usb: &mut usb_host::Host<'static>) {
             PortEvent::Device(target) => target,
             other => {
                 warn!("port: {other:?}");
+                failures += 1;
                 tried = Instant::now();
                 continue;
             }
@@ -221,6 +251,7 @@ fn camera(usb: &mut usb_host::Host<'static>) {
             }
             Err(error) => error!("enumerate: {error:?}"),
         }
+        failures += 1;
         tried = Instant::now();
     }
 }

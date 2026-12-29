@@ -30,7 +30,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use esp_hal::dma::aligned::DmaAlignedRef;
 use esp_hal::peripherals::{HP_SYS, LP_AON_CLKRST, LP_SYS, USB_HS};
 use esp_hal::psram::Psram;
-use esp_hal::time::Instant;
+use esp_hal::time::{Duration, Instant};
 use esp_hal::usb::otg::Usb;
 use usb_host::dwc2;
 
@@ -399,6 +399,28 @@ pub enum StartError {
 pub fn start<'d>(usb: USB_HS<'d>, pool: &'static [Page]) -> Result<Host<'d>, StartError> {
     let parts = parts(usb, pool)?;
     dwc2::Controller::start(parts).map_err(|(error, _)| StartError::Driver(error))
+}
+
+/// Reset the controller and its PHY and start it again on the `parts` that
+/// `shutdown` gave back, for one that no longer reaches its device: a
+/// channel that never halts can block the others. It does not matter whether
+/// every channel halted, as the reset stops them. A device that is there
+/// counts as one that came.
+///
+/// # Errors
+///
+/// What the driver's bring-up found, and the parts to try again with.
+pub fn restart(parts: HostParts<'_>) -> Result<Host<'_>, (HostError, HostParts<'_>)> {
+    /// The core's reset register, and its bit for an idle bus.
+    const GRSTCTL: u32 = 0x10;
+    const AHB_IDLE: u32 = 1 << 31;
+    // So as not to cut a transfer short, if it ends at all.
+    let begun = Instant::now();
+    while parts.registers.read32(GRSTCTL) & AHB_IDLE == 0
+        && begun.elapsed() < Duration::from_millis(10)
+    {}
+    host_mode_phy();
+    dwc2::Controller::start(parts)
 }
 
 /// What [`poll_port`] found on the root port.
