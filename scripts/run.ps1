@@ -34,6 +34,7 @@ if (-not $Port) {
 }
 "$Board on $Port"
 
+$Log = [System.IO.Path]::GetFullPath($Log, $PWD.Path)
 New-Item -ItemType Directory -Force (Split-Path $Log) | Out-Null
 $image = [System.IO.Path]::ChangeExtension($Log, '.bin')
 . "$PSScriptRoot/build.ps1"

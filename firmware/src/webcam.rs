@@ -27,7 +27,7 @@ use esp_hal::{
 use esp32p4_boards::usb_host::{self, PAGE_BYTES, Page, PortEvent};
 use log::{error, info, warn};
 use static_cell::ConstStaticCell;
-use usb_host_driver::uvc::{Frames, Kind, Webcam};
+use usb_host_driver::uvc::{self, Frames, Kind, Webcam};
 
 use crate::{
     code::Code,
@@ -222,10 +222,11 @@ fn serve_camera(usb: &mut usb_host::Host<'static>, webcam: &mut Webcam) {
             continue;
         }
         let begun = Instant::now();
-        let tally = stream(usb, webcam, wanted);
-        // `send` gives up after as long.
-        let stuck = tally.whole == 0 && begun.elapsed() + Duration::from_secs(1) >= PATIENCE;
-        DONE.signal((wanted, tally));
+        let came = stream(usb, webcam, wanted);
+        // `send` gives up after as long without a frame.
+        let long = begun.elapsed() + Duration::from_secs(1) >= PATIENCE;
+        let stuck = came.is_none_or(|tally| tally.whole == 0 && long);
+        DONE.signal((wanted, came.unwrap_or_default()));
         // The client's side answers by wanting nothing, or something else.
         while WANTED.load(Ordering::Acquire) == wanted {
             turn();
@@ -237,9 +238,14 @@ fn serve_camera(usb: &mut usb_host::Host<'static>, webcam: &mut Webcam) {
     }
 }
 
-/// Read what is `wanted` until it is not any more or the camera goes.
-fn stream(usb: &mut usb_host::Host<'static>, webcam: &mut Webcam, wanted: u32) -> Tally {
-    let mut tally = Tally::default();
+/// Read what is `wanted` until it is not any more or the camera goes. `None`
+/// when the camera does not answer.
+fn stream(usb: &mut usb_host::Host<'static>, webcam: &mut Webcam, wanted: u32) -> Option<Tally> {
+    let mut tally = Some(Tally::default());
+    // Gives back the buffers of a stream that was slow to stop.
+    if let Err(error) = usb.service(|_| {}) {
+        error!("service: {error:?}");
+    }
     let height = wanted & 0xFFFF;
     let format = SIZES
         .into_iter()
@@ -247,8 +253,13 @@ fn stream(usb: &mut usb_host::Host<'static>, webcam: &mut Webcam, wanted: u32) -
         .and_then(|(width, height)| webcam.camera.frame(Kind::Mjpeg, width, height));
     if let Some(format) = format {
         match webcam.start(usb, &format) {
-            Ok(streaming) => tally = read(usb, streaming.iso, wanted),
-            Err(error) => error!("MJPEG {height} high: {error:?}"),
+            Ok(streaming) => tally = Some(read(usb, streaming.iso, wanted)),
+            Err(error) => {
+                error!("MJPEG {height} high: {error:?}");
+                if matches!(error, uvc::Error::Host(_) | uvc::Error::Probe) {
+                    tally = None;
+                }
+            }
         }
         webcam.stop(usb);
     } else {
