@@ -2,6 +2,8 @@
 //!
 //! A camera can keep its exposure without power. One left on manual at its
 //! darkest gives a black picture until something sets it back.
+//!
+//! Nothing here is about a board: it stays until usb-drivers has it.
 
 /// Descriptor types: an interface, and a class-specific one.
 const INTERFACE: u8 = 0x04;
@@ -23,13 +25,13 @@ const SHUTTER_PRIORITY: u8 = 1 << 2;
 /// Time by the camera, iris by hand.
 const APERTURE_PRIORITY: u8 = 1 << 3;
 
-/// The camera terminal with an exposure mode in a configuration descriptor:
-/// the control interface's number, and the terminal's. A descriptor cut short
-/// gives what came whole.
+/// The number of the camera terminal with an exposure mode that a
+/// configuration descriptor has on video control interface `interface`. A
+/// descriptor cut short gives what came whole.
 #[must_use]
-pub fn terminal(configuration: &[u8]) -> Option<(u8, u8)> {
+pub fn terminal(configuration: &[u8], interface: u8) -> Option<u8> {
     let mut rest = configuration;
-    let mut control = None;
+    let mut inside = false;
     while let Some((descriptor, after)) = rest
         .first()
         .filter(|&&length| length >= 2)
@@ -38,7 +40,7 @@ pub fn terminal(configuration: &[u8]) -> Option<(u8, u8)> {
         rest = after;
         match *descriptor {
             [_, INTERFACE, number, _, _, class, subclass, ..] => {
-                control = ((class, subclass) == VIDEO_CONTROL).then_some(number);
+                inside = (class, subclass) == VIDEO_CONTROL && number == interface;
             }
             // The control bits come after the lens's three focal lengths.
             [
@@ -59,13 +61,12 @@ pub fn terminal(configuration: &[u8]) -> Option<(u8, u8)> {
                 size,
                 controls,
                 ..,
-            ] if size > 0
+            ] if inside
+                && size > 0
                 && u16::from_le_bytes([low, high]) == CAMERA
                 && controls & HAS_MODE != 0 =>
             {
-                if let Some(interface) = control {
-                    return Some((interface, id));
-                }
+                return Some(id);
             }
             _ => {}
         }
@@ -73,14 +74,16 @@ pub fn terminal(configuration: &[u8]) -> Option<(u8, u8)> {
     None
 }
 
-/// The mode to set on a camera in mode `now` that has the modes `supported`,
-/// so that it sets its exposure time itself. `None` when it does already, or
-/// cannot.
+/// Whether a camera in mode `now` has its exposure time set by hand.
 #[must_use]
-pub fn automatic(now: u8, supported: u8) -> Option<u8> {
-    if now != MANUAL && now != SHUTTER_PRIORITY {
-        return None;
-    }
+pub fn by_hand(now: u8) -> bool {
+    now == MANUAL || now == SHUTTER_PRIORITY
+}
+
+/// The mode to set on a camera that has the modes `supported`,
+/// so that it sets its exposure time itself. `None` when it cannot.
+#[must_use]
+pub fn automatic(supported: u8) -> Option<u8> {
     [AUTO, APERTURE_PRIORITY]
         .into_iter()
         .find(|mode| supported & mode != 0)
@@ -115,36 +118,39 @@ mod tests {
             &input(5, CAMERA, HAS_MODE),
         ]
         .concat();
-        assert_eq!(terminal(&bytes), Some((3, 5)));
+        assert_eq!(terminal(&bytes, 3), Some(5));
+        // Another video function's is not the one that streams.
+        assert_eq!(terminal(&bytes, 4), None);
         // Cut anywhere, it finds nothing and reads nothing past the end.
         for end in 0..bytes.len() {
-            assert_eq!(terminal(&bytes[..end]), None);
+            assert_eq!(terminal(&bytes[..end], 3), None);
         }
     }
 
     #[test]
     fn leaves_a_camera_without_the_control() {
         let bytes = [&VIDEO[..], &input(5, CAMERA, !HAS_MODE)].concat();
-        assert_eq!(terminal(&bytes), None);
+        assert_eq!(terminal(&bytes, 3), None);
         // A length of 0 or 1 must not keep it in place.
-        assert_eq!(terminal(&[0; 16]), None);
-        assert_eq!(terminal(&[1; 16]), None);
+        assert_eq!(terminal(&[0; 16], 0), None);
+        assert_eq!(terminal(&[1; 16], 1), None);
         // A terminal too short to have control bits.
         let short = [8, CS_INTERFACE, INPUT_TERMINAL, 5, 1, 2, 0, 0];
-        assert_eq!(terminal(&[&VIDEO[..], &short].concat()), None);
+        assert_eq!(terminal(&[&VIDEO[..], &short].concat(), 3), None);
     }
 
     #[test]
     fn changes_only_a_time_set_by_hand() {
-        assert_eq!(automatic(MANUAL, MANUAL | AUTO), Some(AUTO));
+        for mode in 0..=u8::MAX {
+            assert_eq!(by_hand(mode), mode == MANUAL || mode == SHUTTER_PRIORITY);
+        }
+        assert_eq!(automatic(MANUAL | AUTO), Some(AUTO));
         assert_eq!(
-            automatic(MANUAL, MANUAL | APERTURE_PRIORITY),
+            automatic(MANUAL | APERTURE_PRIORITY),
             Some(APERTURE_PRIORITY)
         );
-        assert_eq!(automatic(SHUTTER_PRIORITY, 0x0F), Some(AUTO));
-        assert_eq!(automatic(MANUAL, MANUAL), None);
-        assert_eq!(automatic(AUTO, 0x0F), None);
-        assert_eq!(automatic(APERTURE_PRIORITY, 0x0F), None);
-        assert_eq!(automatic(0, 0x0F), None);
+        assert_eq!(automatic(0x0F), Some(AUTO));
+        assert_eq!(automatic(MANUAL | SHUTTER_PRIORITY), None);
+        assert_eq!(automatic(0), None);
     }
 }

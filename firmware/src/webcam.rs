@@ -31,8 +31,8 @@ use esp32p4_boards::{
 use log::{error, info, warn};
 use static_cell::ConstStaticCell;
 use usb_host_driver::{
-    host::{Data, Error as HostError},
-    usb::{CONFIGURATION, Setup},
+    host::{CONTROL_BYTES, Data, Error as HostError},
+    usb::{CONFIGURATION, Configuration, Setup},
     uvc::{self, Frames, Kind, Webcam},
 };
 
@@ -182,6 +182,8 @@ fn frame_memory(pages: &'static [Page]) -> &'static mut [u8] {
 fn camera(usb: &mut usb_host::Host<'static>) {
     info!("waiting for a camera");
     let mut tried = Instant::now();
+    // The camera that is there is not asked about its exposure again.
+    let mut spared = false;
     loop {
         turn();
         let target = match usb_host::poll_port(usb) {
@@ -190,10 +192,13 @@ fn camera(usb: &mut usb_host::Host<'static>) {
             PortEvent::Quiet if usb.root_port().connected && tried.elapsed() >= RETRY => {
                 usb_host::open_port(usb)
             }
-            event => event,
+            PortEvent::Quiet => continue,
+            event => {
+                spared = false;
+                event
+            }
         };
         let target = match target {
-            PortEvent::Quiet => continue,
             PortEvent::Device(target) => target,
             other => {
                 warn!("port: {other:?}");
@@ -203,11 +208,11 @@ fn camera(usb: &mut usb_host::Host<'static>) {
         };
         match Webcam::enumerate(usb, target, CAMERA_ADDRESS) {
             Ok(mut webcam) => {
-                match expose(usb, &webcam) {
-                    Ok(None) => {}
-                    Ok(Some(mode)) => warn!("exposure was set by hand: now mode {mode}"),
-                    // It may still give a picture.
-                    Err(error) => warn!("exposure: {error:?}"),
+                if !spared && let Err(error) = expose(usb, &webcam) {
+                    // It may still give a picture, unless the request itself
+                    // was too much for it.
+                    warn!("exposure: {error:?}");
+                    spared = error != HostError::Stall;
                 }
                 info!("camera ready");
                 serve_camera(usb, &mut webcam);
@@ -220,44 +225,55 @@ fn camera(usb: &mut usb_host::Host<'static>) {
     }
 }
 
-/// Have the camera set its own exposure, if it does not: the mode it was
-/// given, or `None` when there was nothing to do.
-fn expose(usb: &mut usb_host::Host<'static>, webcam: &Webcam) -> Result<Option<u8>, HostError> {
+/// Have the camera set its exposure time itself, if that is set by hand.
+fn expose(usb: &mut usb_host::Host<'static>, webcam: &Webcam) -> Result<(), HostError> {
     /// `GET_RES` of the mode: the ones there are.
     const GET_RES: u8 = 0x84;
     /// The mode's control selector.
     const MODE: u8 = 0x02;
     let target = webcam.target();
-    let mut configuration = [0; 1024];
-    let read = usb.control(
-        target,
-        &Setup::get_descriptor(CONFIGURATION, 0, 0, 1024),
-        Data::In(&mut configuration),
-    )?;
-    let configuration = configuration.get(..read).unwrap_or_default();
-    let Some((interface, terminal)) = exposure::terminal(configuration) else {
-        return Ok(None);
+    let mut bytes = [0; CONTROL_BYTES];
+    // Its length first: some cameras never end an answer that is shorter
+    // than what was asked for.
+    let mut length = 9;
+    for _ in 0..2 {
+        let asked = u16::try_from(length).unwrap_or(9);
+        let descriptor = Setup::get_descriptor(CONFIGURATION, 0, 0, asked);
+        let part = bytes.get_mut(..length).unwrap_or_default();
+        usb.control(target, &descriptor, Data::In(part))?;
+        length = Configuration::total_length(&bytes)
+            .map_or(9, usize::from)
+            .clamp(9, CONTROL_BYTES);
+    }
+    let interface = webcam.camera.control;
+    let Some(terminal) = exposure::terminal(&bytes, interface) else {
+        return Ok(());
     };
-    // The driver's requests go to an interface. This one is for a terminal
-    // of it, in the index's high byte.
+    // The driver's requests go to an interface. These are for a terminal of
+    // it, in the index's high byte.
     let to_terminal = |setup: Setup| Setup {
         index: u16::from_le_bytes([interface, terminal]),
         ..setup
     };
     let get = to_terminal(uvc::get_cur(MODE, interface, 1));
-    let (mut now, mut supported) = ([0], [0]);
-    usb.control(target, &get, Data::In(&mut now))?;
     let modes = Setup {
         request: GET_RES,
         ..get
     };
-    usb.control(target, &modes, Data::In(&mut supported))?;
-    let mode = exposure::automatic(now[0], supported[0]);
-    if let Some(mode) = mode {
-        let set = to_terminal(uvc::set_cur(MODE, interface, 1));
-        usb.control(target, &set, Data::Out(&[mode]))?;
+    let (mut now, mut supported) = ([0], [0]);
+    usb.control(target, &get, Data::In(&mut now))?;
+    if !exposure::by_hand(now[0]) {
+        return Ok(());
     }
-    Ok(mode)
+    usb.control(target, &modes, Data::In(&mut supported))?;
+    let Some(mode) = exposure::automatic(supported[0]) else {
+        warn!("the exposure is set by hand, and the camera has no other way");
+        return Ok(());
+    };
+    let set = to_terminal(uvc::set_cur(MODE, interface, 1));
+    usb.control(target, &set, Data::Out(&[mode]))?;
+    warn!("the exposure was set by hand: now automatic, mode {mode}");
+    Ok(())
 }
 
 /// Whether the camera that was set up is still there.
