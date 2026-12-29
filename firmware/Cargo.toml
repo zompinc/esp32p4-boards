@@ -27,8 +27,6 @@ log = "0.4"
 bytemuck = "1.25"
 # The programs on the network: the IP stack, the executor it runs on, and
 # the timer behind both.
-# Signed updates' format: the same pinned commit as esp32p4-boards'.
-ab-boot = { git = "https://github.com/zompinc/ab-boot", rev = "28efba1", optional = true }
 embassy-net = { version = "0.9", features = ["auto-icmp-echo-reply", "dhcpv4", "medium-ethernet", "tcp"], optional = true }
 embassy-executor = { version = "0.10", optional = true }
 embassy-futures = { version = "0.1", optional = true }
@@ -39,8 +37,6 @@ esp-rtos = { version = "0.5", default-features = false, features = ["esp32p4", "
 static_cell = { version = "2.1", optional = true }
 # The HTTP programs write headers with it.
 heapless = { version = "0.9", optional = true }
-# Secrets and challenges from the random number generator.
-sha2 = { version = "0.11", default-features = false, optional = true }
 # The climate programs: the SHT3x temperature and humidity sensors' driver.
 embedded-sht3x = { version = "0.2", optional = true }
 # usb-drivers' host stack, which `usb-host-probe` drives: the same pinned
@@ -76,16 +72,13 @@ workspace = true
 [features]
 # Which board a program is built for. Pick exactly one.
 nano = [
-  "esp32p4-boards/ethernet",
-  "esp32p4-boards/update",
-  "dep:ab-boot",
+  "esp32p4-boards/update-server",
   "dep:embassy-net",
   "dep:embassy-executor",
   "dep:embassy-futures",
   "dep:embassy-sync",
   "dep:embassy-time",
   "dep:heapless",
-  "dep:sha2",
   "dep:esp-rtos",
   "dep:static_cell",
   "dep:embedded-sht3x",

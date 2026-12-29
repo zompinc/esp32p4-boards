@@ -1127,8 +1127,15 @@ dependencies = [
  "ab-boot",
  "bytemuck",
  "ed25519-dalek",
+ "embassy-executor",
+ "embassy-net",
+ "embassy-time",
  "esp-bootloader-esp-idf",
  "esp-hal",
+ "heapless",
+ "log",
+ "sha2",
+ "static_cell",
  "usb-host",
 ]
 
@@ -1136,7 +1143,6 @@ dependencies = [
 name = "esp32p4-boards-firmware"
 version = "0.0.0"
 dependencies = [
- "ab-boot",
  "bytemuck",
  "embassy-executor",
  "embassy-futures",
@@ -1153,7 +1159,6 @@ dependencies = [
  "heapless",
  "log",
  "nerdbank-gitversioning",
- "sha2",
  "static_cell",
  "usb-host",
 ]

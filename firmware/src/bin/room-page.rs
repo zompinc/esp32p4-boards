@@ -10,7 +10,7 @@
 //! Anyone on the network can read the page, as can a web site that someone
 //! there opens and that points its own name at the board. Nothing can be
 //! changed over the network but the program itself, by a signed update
-//! (`update`).
+//! (`update::server`).
 //!
 //! A watchdog restarts the board when the program or the camera's side of it
 //! stops, as after a panic (`network` says how a host can cause one), or when
@@ -23,7 +23,7 @@
 use core::{cell::Cell, fmt::Write};
 
 use embassy_executor::{SpawnError, SpawnToken, Spawner};
-use embassy_net::{Stack, tcp::TcpSocket};
+use embassy_net::{Stack, StackResources, tcp::TcpSocket};
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use embassy_time::{Duration, Instant, Ticker};
 use esp_backtrace as _;
@@ -34,16 +34,26 @@ use esp_hal::{
     rtc_cntl::{Rtc, RwdtStage},
     timer::timg::TimerGroup,
 };
+use esp32p4_boards::{
+    ethernet_pins, network,
+    update::server::{self, healthy, works},
+    update_product,
+};
 use esp32p4_boards_firmware::{
     banner,
     climate::{ADDRESSES, Bus, Reading},
     code::Code,
-    ethernet_pins, http, init, microphone, network, update, update_product, webcam,
+    http, init, microphone, webcam,
 };
 use log::{error, info, warn};
+use static_cell::StaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
-update_product!("room-page");
+update_product!(
+    PRODUCT = "room-page",
+    env!("FIRMWARE_VERSION_NUMBER"),
+    option_env!("UPDATE_PUBLIC_KEY")
+);
 
 const PORT: u16 = 80;
 const PAGE: &str = include_str!("room-page.html");
@@ -59,6 +69,12 @@ const OFFLINE: Duration = Duration::from_secs(5 * 60);
 
 /// How long the camera's side may stand still.
 const STUCK: Duration = Duration::from_secs(60);
+
+/// How many clients the page serves at once.
+const CLIENTS: usize = 4;
+/// Theirs, the pictures', the sound's, the DHCP client's and the update
+/// server's.
+static SOCKETS: StaticCell<StackResources<{ CLIENTS + 4 }>> = StaticCell::new();
 
 /// The last reading, and when it was taken.
 static LAST: Mutex<CriticalSectionRawMutex, Cell<Option<(Instant, Reading)>>> =
@@ -78,15 +94,20 @@ async fn main(spawner: Spawner) {
     let mut bus = Bus::start(peripherals.I2C0, peripherals.GPIO7, peripherals.GPIO8);
     let source = TrngSource::new(peripherals.RNG, peripherals.ADC1);
     let code = code(peripherals.FLASH.reborrow());
-    let stack = network::start(spawner, peripherals.ETH, ethernet_pins!(peripherals));
+    let stack = network::start(
+        spawner,
+        peripherals.ETH,
+        ethernet_pins!(peripherals),
+        SOCKETS.init(StackResources::new()),
+    );
     let filming = webcam::start(peripherals.USB_HS, peripherals.PSRAM, peripherals.CPU_CTRL);
     if let Err(error) = filming {
         error!("no camera: {error:?}");
     }
-    for _ in 0..network::SOCKETS_FREE {
+    for _ in 0..CLIENTS {
         start(spawner, serve(stack));
     }
-    update::start(spawner, stack, peripherals.FLASH, "room-page");
+    server::start(spawner, stack, peripherals.FLASH, &PRODUCT);
     drop(source);
     start(spawner, webcam::served(stack, code));
     start(spawner, microphone::served(stack, code));
@@ -112,7 +133,7 @@ async fn main(spawner: Spawner) {
         if filming.is_err() || webcam::turns() != camera.0 {
             camera = (webcam::turns(), Instant::now());
         }
-        if online.elapsed() < OFFLINE && camera.1.elapsed() < STUCK && update::healthy() {
+        if online.elapsed() < OFFLINE && camera.1.elapsed() < STUCK && healthy() {
             rtc.rwdt.feed();
         }
         let reading = read(&mut bus, &mut address);
@@ -170,7 +191,7 @@ fn read(bus: &mut Bus<'_>, known: &mut Option<u8>) -> Option<Reading> {
 
 /// Serve one client after another. A browser opens several connections at
 /// once, so several of these run.
-#[embassy_executor::task(pool_size = network::SOCKETS_FREE)]
+#[embassy_executor::task(pool_size = CLIENTS)]
 async fn serve(stack: Stack<'static>) {
     let (mut rx, mut tx) = ([0; 1024], [0; 2048]);
     loop {
@@ -195,7 +216,7 @@ async fn serve(stack: Stack<'static>) {
             }
         };
         if served {
-            update::works();
+            works();
         }
         http::finish(&mut socket).await;
     }

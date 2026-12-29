@@ -11,12 +11,18 @@
 #![no_main]
 
 use embassy_executor::Spawner;
+use embassy_net::StackResources;
 use esp_backtrace as _;
 use esp_hal::{rng::TrngSource, timer::timg::TimerGroup};
-use esp32p4_boards_firmware::{banner, code::Code, ethernet_pins, init, network, webcam};
+use esp32p4_boards::{ethernet_pins, network};
+use esp32p4_boards_firmware::{banner, code::Code, init, webcam};
 use log::info;
+use static_cell::StaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
+
+/// The DHCP client's and the pictures'.
+static SOCKETS: StaticCell<StackResources<2>> = StaticCell::new();
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) {
@@ -30,7 +36,12 @@ async fn main(spawner: Spawner) {
     }
     let source = TrngSource::new(peripherals.RNG, peripherals.ADC1);
     let code = Code::random();
-    let stack = network::start(spawner, peripherals.ETH, ethernet_pins!(peripherals));
+    let stack = network::start(
+        spawner,
+        peripherals.ETH,
+        ethernet_pins!(peripherals),
+        SOCKETS.init(StackResources::new()),
+    );
     drop(source);
     info!(
         "once there is an address: http://<address>:{}/{code}/480, or /1080",

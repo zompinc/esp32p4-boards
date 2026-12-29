@@ -21,6 +21,9 @@
 #[cfg(feature = "update")]
 mod chip;
 pub mod link;
+mod product;
+#[cfg(feature = "update-server")]
+pub mod server;
 mod slots;
 #[cfg(test)]
 mod tests;
@@ -29,6 +32,7 @@ use ab_boot::update::{HEADER_SIZE, PublicKey, Update, Verifier};
 #[cfg(feature = "update")]
 pub use chip::ChipFlash;
 use link::{Challenge, PROOF_SIZE};
+pub use product::Product;
 use slots::Slots;
 pub use slots::State;
 
