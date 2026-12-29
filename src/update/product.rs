@@ -2,8 +2,9 @@
 
 use ab_boot::update::PublicKey;
 
-/// A program that takes updates: [`update_product!`](crate::update_product)
-/// makes it.
+/// A program that takes updates. Only
+/// [`update_product!`](crate::update_product) makes one, so that the program
+/// goes by what its signed image says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Product {
     pub(super) name: &'static str,
@@ -12,21 +13,29 @@ pub struct Product {
 }
 
 impl Product {
-    /// `name` in 1 to 16 bytes, `version` in decimal, as updates carry it,
-    /// and the key its updates are signed with, in 64 hex digits. Without
-    /// one it takes none.
+    /// For [`update_product!`](crate::update_product), which says what these
+    /// are.
     ///
     /// # Panics
     ///
-    /// When one of them is something else, or `version` is 0 with a key: that
+    /// When one of them is something else (the message says what), or `version` is 0 with a key: that
     /// would take every update ever signed. In a `static` or `const`, the
     /// program does not build then.
+    #[doc(hidden)]
     #[must_use]
     pub const fn new(name: &'static str, version: &str, key: Option<&str>) -> Self {
         assert!(
             !name.is_empty() && name.len() <= 16,
             "a product's name is 1 to 16 bytes"
         );
+        let mut at = 0;
+        while at < name.len() {
+            assert!(
+                name.as_bytes()[at].is_ascii_graphic(),
+                "a product's name is ASCII without spaces"
+            );
+            at += 1;
+        }
         let Ok(version) = u64::from_str_radix(version, 10) else {
             panic!("the version is not a number");
         };
@@ -82,8 +91,17 @@ const fn public_key(text: &[u8]) -> PublicKey {
 /// assert_eq!(PRODUCT.version(), 7);
 /// ```
 ///
-/// A program would rather take them from its build:
-/// `env!("FIRMWARE_VERSION_NUMBER")` and `option_env!("UPDATE_PUBLIC_KEY")`.
+/// - The name is 1 to 16 ASCII characters without spaces. Programs whose
+///   updates one key signs need different names: nothing else keeps an update
+///   for one of them from another.
+/// - The version is in decimal, and an update's must be higher:
+///   `major << 48 | minor << 32 | patch`, say. Take it from the program's
+///   build, `env!("FIRMWARE_VERSION_NUMBER")`, and let that be 0 when the
+///   build cannot tell, as without the repository: with a key, the program
+///   then does not build.
+/// - The key is the public one its updates are signed with, in 64 hex digits:
+///   `option_env!("UPDATE_PUBLIC_KEY")`. Without one it takes no updates. The
+///   private key looks the same; given here, it would be in every image.
 #[macro_export]
 macro_rules! update_product {
     ($product:ident = $name:expr, $version:expr, $key:expr $(,)?) => {
@@ -118,21 +136,27 @@ mod tests {
         assert_eq!(key[12..18], [0xcc, 0xdd, 0xee, 0xff, 0x00, 0x01]);
         assert_eq!(key[31], 0x0f);
 
-        let product = Product::new("sixteen letters!", "0", None);
-        assert_eq!(&product.padded_name(), b"sixteen letters!");
+        let product = Product::new("sixteen-letters!", "0", None);
+        assert_eq!(&product.padded_name(), b"sixteen-letters!");
         assert_eq!(product.key, None);
     }
 
     #[test]
     #[should_panic = "1 to 16 bytes"]
     fn a_name_that_is_too_long_is_none() {
-        let _ = Product::new("seventeen letters", "1", None);
+        let _ = Product::new("seventeen-letters", "1", None);
     }
 
     #[test]
     #[should_panic = "1 to 16 bytes"]
     fn neither_is_an_empty_one() {
         let _ = Product::new("", "1", None);
+    }
+
+    #[test]
+    #[should_panic = "ASCII without spaces"]
+    fn nor_one_that_no_update_could_carry() {
+        let _ = Product::new("bl\0nky", "1", None);
     }
 
     #[test]

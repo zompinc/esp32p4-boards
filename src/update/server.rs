@@ -53,6 +53,9 @@ static WORKS: AtomicBool = AtomicBool::new(false);
 /// `esp_hal::rng::TrngSource` while it starts, and one of the stack's sockets.
 /// Call it once.
 ///
+/// The program must also start a watchdog first of all, and feed it only while
+/// [`healthy`]: that is what undoes an update that does not work.
+///
 /// # Panics
 ///
 /// Without a source of random numbers.
@@ -98,7 +101,9 @@ pub fn works() {
     WORKS.store(true, Ordering::Relaxed);
 }
 
-/// Whether the program may go on: not once an update's trial has run out.
+/// Whether the program may go on: not once an update's trial has run out. It
+/// knows of a trial only once [`start`] has been called, and stops nothing
+/// itself.
 #[must_use]
 pub fn healthy() -> bool {
     !ON_TRIAL.load(Ordering::Relaxed) || Instant::now().as_ticks() < TRIAL.as_ticks()

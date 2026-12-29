@@ -52,7 +52,9 @@ macro_rules! ethernet_pins {
 /// follows the link and the address. Call it once.
 ///
 /// `sockets` has room for one that the DHCP client keeps, one for
-/// `update::server` if the program starts it, and all of the program's own.
+/// `update::server` if the program starts it, and all of the program's own;
+/// with embassy-net's `dns` feature, one more. With too few, opening one
+/// panics.
 ///
 /// # Panics
 ///
