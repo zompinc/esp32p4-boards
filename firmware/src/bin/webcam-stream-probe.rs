@@ -25,7 +25,9 @@ async fn main(spawner: Spawner) {
     banner("webcam-stream-probe");
     esp_rtos::start(TimerGroup::new(peripherals.TIMG0).timer0);
 
-    webcam::start(peripherals.USB_HS, peripherals.PSRAM, peripherals.CPU_CTRL);
+    if let Err(error) = webcam::start(peripherals.USB_HS, peripherals.PSRAM, peripherals.CPU_CTRL) {
+        panic!("no camera: {error:?}");
+    }
     let source = TrngSource::new(peripherals.RNG, peripherals.ADC1);
     let code = Code::random();
     let stack = network::start(spawner, peripherals.ETH, ethernet_pins!(peripherals));

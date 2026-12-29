@@ -62,7 +62,13 @@ pwsh scripts/update.ps1 -Program room-page -Address <address>
 
 The board takes only a newer version, so commit first: the version counts commits. It restarts into the new program within seconds. The script then sees that it answers, opens its page, and after 30 seconds tells the board to keep it. If that does not happen within 5 minutes, or the program crashes first, the old one comes back. Only a program that hangs before it starts its watchdog needs the power cut for that.
 
-A program on another branch can have a lower version. Write that one over USB.
+A program on another branch can have a lower version, and one of another name is refused. Write those over USB.
+
+## The webcam's address
+
+`room-page` shows a USB webcam's pictures only at an address with a secret code, which the console shows at the start: `http://<address>:8080/<code>/480`, or `/1080`. The board makes the code at its first start and keeps it in the partition table's `code` partition, so a board with an older table needs `partition-table.bin` written again. Without that partition the code changes each start. For a new code, erase it: `python -m esptool --chip esp32p4 -p <port> erase-region 0x810000 0x1000`.
+
+Whoever has the address can watch, and nothing is encrypted.
 
 ## Resetting
 

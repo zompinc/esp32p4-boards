@@ -1,17 +1,16 @@
 //! Watches a room with the ESP32-P4-NANO: serves the temperature and humidity
 //! an `SHT3x` sensor reads, as a page for a phone or PC on the same network,
 //! `http://<address>/`, and a USB webcam's pictures (`webcam`), if there is
-//! one.
-//! The page follows the readings, and says so when they
-//! stop. `/reading` has the last one as JSON. The sensor is wired as
-//! `docs/bench.md` says; of two, the page shows the first to answer, until
-//! the next start.
+//! one. The page follows the readings, and says so when they stop. `/reading`
+//! has the last one as JSON. The sensor is wired as `docs/bench.md` says; of
+//! two, the page shows the first to answer, until the next start.
 //!
-//! The pictures' address has a code, which the console shows at the start. It
-//! is made at the first one and stays, so that a server can be set up with
-//! it. Anyone on the network can read the page, as can a web site that someone there
-//! opens and that points its own name at the board. Nothing can be changed
-//! through it but the program itself, by a signed update (`update`).
+//! The pictures' address has a code, which the console shows at the start and
+//! which stays the same (`code`), so that a server can be set up with it.
+//! Anyone on the network can read the page, as can a web site that someone
+//! there opens and that points its own name at the board. Nothing can be
+//! changed over the network but the program itself, by a signed update
+//! (`update`).
 //!
 //! A watchdog restarts the board when the program or the camera's side of it
 //! stops, as after a panic (`network` says how a host can cause one), or when
@@ -41,7 +40,7 @@ use esp32p4_boards_firmware::{
     code::Code,
     ethernet_pins, http, init, network, update, update_product, webcam,
 };
-use log::{info, warn};
+use log::{error, info, warn};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 update_product!("room-page");
@@ -80,7 +79,10 @@ async fn main(spawner: Spawner) {
     let source = TrngSource::new(peripherals.RNG, peripherals.ADC1);
     let code = code(peripherals.FLASH.reborrow());
     let stack = network::start(spawner, peripherals.ETH, ethernet_pins!(peripherals));
-    webcam::start(peripherals.USB_HS, peripherals.PSRAM, peripherals.CPU_CTRL);
+    let filming = webcam::start(peripherals.USB_HS, peripherals.PSRAM, peripherals.CPU_CTRL);
+    if let Err(error) = filming {
+        error!("no camera: {error:?}");
+    }
     for _ in 0..network::SOCKETS_FREE {
         match serve(stack) {
             Ok(task) => spawner.spawn(task),
@@ -108,7 +110,7 @@ async fn main(spawner: Spawner) {
         if stack.is_config_up() || !stack.is_link_up() {
             online = Instant::now();
         }
-        if webcam::turns() != camera.0 {
+        if filming.is_err() || webcam::turns() != camera.0 {
             camera = (webcam::turns(), Instant::now());
         }
         if online.elapsed() < OFFLINE && camera.1.elapsed() < STUCK && update::healthy() {

@@ -36,6 +36,10 @@ impl Code {
     /// # Errors
     ///
     /// The flash failed, or has no partition for it.
+    ///
+    /// # Panics
+    ///
+    /// As [`random::secret`], when it needs a new one.
     pub fn kept(flash: &mut FlashStorage<'_>) -> Result<Self, partitions::Error> {
         let mut table = [0; PARTITION_TABLE_MAX_LEN];
         let table = read_partition_table(flash, &mut table)?;
@@ -69,6 +73,8 @@ impl Code {
     /// Whether `given` is it.
     #[must_use]
     pub fn is(self, given: &str) -> bool {
-        given.len() == 16 && u64::from_str_radix(given, 16) == Ok(self.0)
+        given.len() == 16
+            && given.bytes().all(|digit| digit.is_ascii_hexdigit())
+            && u64::from_str_radix(given, 16) == Ok(self.0)
     }
 }
