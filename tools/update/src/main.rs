@@ -20,7 +20,7 @@ use std::{
 
 use ab_boot::update::{
     HEADER_SIZE, VersionText,
-    host::{parse_key, program, sign_program},
+    host::{Program, parse_key, sign_program},
     public_key,
 };
 use anyhow::{Context as _, Result, bail};
@@ -74,8 +74,7 @@ fn send(key: &str, elf: &str, image: &str, address: &str) -> Result<()> {
     let key = parse_key(&text).with_context(|| format!("{key} has no key"))?;
     let elf = fs::read(elf).with_context(|| format!("reading {elf}"))?;
     let image = fs::read(image).with_context(|| format!("reading {image}"))?;
-    let version = program(&elf)?.version;
-    let (update, name) = sign_program(&elf, &image, &key)?;
+    let (update, mine) = sign_program(&elf, &image, &key)?;
     let (header, image) = update
         .split_first_chunk::<HEADER_SIZE>()
         .context("no header")?;
@@ -84,9 +83,9 @@ fn send(key: &str, elf: &str, image: &str, address: &str) -> Result<()> {
         .next()
         .with_context(|| format!("no address for {address}"))?;
 
-    let (mut board, greeting) = connect(address)?;
+    let (mut board, greeting) = connect(address, &mine)?;
     println!(
-        "{name}: {} bytes to {}, which runs {}",
+        "{mine}: {} bytes to {}, which runs {}",
         image.len(),
         address.ip(),
         VersionText(greeting.version)
@@ -102,23 +101,23 @@ fn send(key: &str, elf: &str, image: &str, address: &str) -> Result<()> {
         bail!("the board says: {answer:?}");
     }
     println!("{answer}");
-    keep(address, version, &key)
+    keep(address, &mine, &key)
 }
 
-/// See the board run `version`, use it once, and have it kept.
-fn keep(address: SocketAddr, version: u64, key: &[u8; 32]) -> Result<()> {
+/// See the board run `mine`, use it once, and have it kept.
+fn keep(address: SocketAddr, mine: &Program, key: &[u8; 32]) -> Result<()> {
     let end = Instant::now() + TRIAL;
     let mut last = String::from("the board did not come back");
     while Instant::now() < end {
         sleep(Duration::from_secs(2));
-        let (mut board, greeting) = match connect(address) {
+        let (mut board, greeting) = match connect(address, mine) {
             Ok(connected) => connected,
             Err(error) => {
                 last = format!("{error:#}");
                 continue;
             }
         };
-        if greeting.version != version {
+        if greeting.version != mine.version {
             bail!(
                 "the new program did not work: the board is back on {}",
                 VersionText(greeting.version)
@@ -139,21 +138,26 @@ fn keep(address: SocketAddr, version: u64, key: &[u8; 32]) -> Result<()> {
     bail!("not kept, so the board goes back to the program before: {last}")
 }
 
-/// Open the program's page, if it has one: its own sign that it works.
+/// Open the program's page, if it has one: its own sign that it works. All of
+/// it: the program takes a client that hangs up early for one it has not
+/// served.
 fn open_page(mut address: SocketAddr) {
     address.set_port(80);
     let Ok(mut page) = TcpStream::connect_timeout(&address, Duration::from_secs(2)) else {
         return;
     };
-    let wait = Some(Duration::from_secs(2));
-    if page.set_read_timeout(wait).is_ok()
+    let end = Instant::now() + Duration::from_secs(5);
+    if page.set_read_timeout(Some(Duration::from_secs(2))).is_ok()
         && write!(page, "GET / HTTP/1.0\r\nHost: {}\r\n\r\n", address.ip()).is_ok()
     {
-        page.read_exact(&mut [0]).ok();
+        let mut bytes = [0; 4096];
+        while Instant::now() < end && page.read(&mut bytes).is_ok_and(|len| len > 0) {}
     }
 }
 
-fn connect(address: SocketAddr) -> Result<(TcpStream, Greeting)> {
+/// Connect to the board, which must run the same product as `mine`: what the
+/// PC signs next is for that one.
+fn connect(address: SocketAddr, mine: &Program) -> Result<(TcpStream, Greeting)> {
     let mut board = TcpStream::connect_timeout(&address, Duration::from_secs(5))
         .with_context(|| format!("connecting to {address}"))?;
     board.set_read_timeout(Some(PATIENCE))?;
@@ -163,6 +167,13 @@ fn connect(address: SocketAddr) -> Result<(TcpStream, Greeting)> {
         .read_exact(&mut bytes)
         .context("waiting for the board's greeting")?;
     let greeting = Greeting::from_bytes(&bytes).context("what answers takes no updates")?;
+    let product = greeting.product.iter().copied();
+    if !product
+        .take_while(|byte| *byte != 0)
+        .eq(mine.product.iter().copied())
+    {
+        bail!("the board runs another program: write this one over USB");
+    }
     Ok((board, greeting))
 }
 

@@ -168,18 +168,23 @@ fn start(mut board: &mut Mock) -> Result<Option<(usize, u8)>, Cut> {
     let slot = chosen.map_or(0, |(_, (sequence, _))| {
         (sequence.wrapping_sub(1) % 2) as usize
     });
-    if chosen.is_none() {
-        board.erase(Part::Records, 0)?;
-        board.write(Part::Records, 0, &record(1, 2))?;
-    }
     if let Some((index, (sequence, 0))) = chosen {
         let at = u32::try_from(index).unwrap() * SECTOR;
         board.erase(Part::Records, at)?;
         board.write(Part::Records, at, &record(sequence, 1))?;
     }
-    Ok([slot, 1 - slot]
+    let started = [slot, 1 - slot]
         .into_iter()
-        .find_map(|slot| loads(&board.slots[slot]).map(|id| (slot, id))))
+        .find_map(|slot| loads(&board.slots[slot]).map(|id| (slot, id)));
+    // The first start of all writes the first record.
+    if let Some((slot, _)) = started
+        && (0..2).all(|index| board.records[index * SECTOR as usize..][..4] == [0xFF; 4])
+    {
+        let sequence = u32::try_from(slot).unwrap() + 1;
+        board.erase(Part::Records, 0)?;
+        board.write(Part::Records, 0, &record(sequence, 2))?;
+    }
+    Ok(started)
 }
 
 fn program(version: u64) -> (Program<'static>, [[u8; 32]; 1]) {
