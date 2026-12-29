@@ -10,6 +10,10 @@ pub mod climate;
 pub mod http;
 #[cfg(feature = "nano")]
 pub mod network;
+#[cfg(feature = "nano")]
+pub mod random;
+#[cfg(feature = "nano")]
+pub mod update;
 
 use esp_hal::{peripherals::Peripherals, time::Instant};
 use esp32p4_boards::usb_host::{self, Host, Page, PortEvent};

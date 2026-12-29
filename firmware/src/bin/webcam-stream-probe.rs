@@ -28,9 +28,8 @@ use embassy_sync::{
 use embassy_time::{Instant, with_timeout};
 use esp_backtrace as _;
 use esp_hal::{
-    delay::Delay,
     psram::{Psram, PsramConfig},
-    rng::{Trng, TrngSource},
+    rng::TrngSource,
     system::Stack as CoreStack,
     timer::timg::TimerGroup,
 };
@@ -38,7 +37,7 @@ use esp32p4_boards::usb_host::{self, PAGE_BYTES, Page, PortEvent};
 use esp32p4_boards_firmware::{
     banner, ethernet_pins, host,
     http::{self, PATIENCE, write_all},
-    init, network,
+    init, network, random,
 };
 use log::{error, info, warn};
 use static_cell::ConstStaticCell;
@@ -133,28 +132,13 @@ async fn main(spawner: Spawner) {
     esp_rtos::start_second_core(peripherals.CPU_CTRL, CAMERA_STACK.take(), move || {
         camera(&mut host(usb, pool));
     });
-    // Without this source the generator is only pseudo-random, and the IP
-    // stack shows the network what it drew.
     let source = TrngSource::new(peripherals.RNG, peripherals.ADC1);
-    let code = match Trng::try_new() {
-        Ok(random) => gather(&random),
-        Err(error) => panic!("random numbers: {error:?}"),
-    };
+    let [a, b, c, d, ..] = random::secret();
+    let code = u32::from_le_bytes([a, b, c, d]);
     let stack = network::start(spawner, peripherals.ETH, ethernet_pins!(peripherals));
     drop(source);
     info!("once there is an address: http://<address>:{PORT}/{code:08x}/480, or /1080");
     serve(stack, code).await;
-}
-
-/// A random word, from many: the generator starts with little or no noise
-/// from the source, and gives words faster than noise comes in.
-fn gather(random: &Trng) -> u32 {
-    let delay = Delay::new();
-    delay.delay_millis(10);
-    (0..64).fold(0, |word: u32, _| {
-        delay.delay_micros(100);
-        word.rotate_left(1) ^ random.random()
-    })
 }
 
 /// `pages` as plain bytes.

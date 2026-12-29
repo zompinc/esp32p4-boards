@@ -7,11 +7,12 @@
 //!
 //! Anyone on the network can read it, as can a web site that someone there
 //! opens and that points its own name at the board. Nothing can be changed
-//! through it.
+//! through it but the program itself, by a signed update (`update`).
 //!
 //! A watchdog restarts the board when the program stops, as after a panic
 //! (`network` says how a host can cause one), or when the cable is in and no
-//! address comes. It warns nobody by itself.
+//! address comes, or when nobody has said to keep an update in its first
+//! five minutes. It warns nobody by itself.
 
 #![no_std]
 #![no_main]
@@ -24,17 +25,19 @@ use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use embassy_time::{Duration, Instant, Ticker};
 use esp_backtrace as _;
 use esp_hal::{
+    rng::TrngSource,
     rtc_cntl::{Rtc, RwdtStage},
     timer::timg::TimerGroup,
 };
 use esp32p4_boards_firmware::{
     banner,
     climate::{ADDRESSES, Bus, Reading},
-    ethernet_pins, http, init, network,
+    ethernet_pins, http, init, network, update, update_product,
 };
 use log::{info, warn};
 
 esp_bootloader_esp_idf::esp_app_desc!();
+update_product!("climate-page");
 
 const PORT: u16 = 80;
 const PAGE: &str = include_str!("climate-page.html");
@@ -55,14 +58,16 @@ static LAST: Mutex<CriticalSectionRawMutex, Cell<Option<(Instant, Reading)>>> =
 #[esp_rtos::main]
 async fn main(spawner: Spawner) {
     let peripherals = init();
-    esp_log::init_uart!(peripherals);
-    banner("climate-page");
+    // First: what stops before this stays stopped.
     let mut rtc = Rtc::new(peripherals.RTC_TIMER);
     rtc.rwdt.set_timeout(RwdtStage::Stage0, WATCHDOG);
     rtc.rwdt.enable();
+    esp_log::init_uart!(peripherals);
+    banner("climate-page");
     esp_rtos::start(TimerGroup::new(peripherals.TIMG0).timer0);
 
     let mut bus = Bus::start(peripherals.I2C0, peripherals.GPIO7, peripherals.GPIO8);
+    let source = TrngSource::new(peripherals.RNG, peripherals.ADC1);
     let stack = network::start(spawner, peripherals.ETH, ethernet_pins!(peripherals));
     for _ in 0..network::SOCKETS_FREE {
         match serve(stack) {
@@ -70,6 +75,8 @@ async fn main(spawner: Spawner) {
             Err(error) => panic!("a task did not start: {error:?}"),
         }
     }
+    update::start(spawner, stack, peripherals.FLASH, "climate-page");
+    drop(source);
     info!("once there is an address: http://<address>/");
 
     let mut ticker = Ticker::every(EVERY);
@@ -80,7 +87,7 @@ async fn main(spawner: Spawner) {
         if stack.is_config_up() || !stack.is_link_up() {
             online = Instant::now();
         }
-        if online.elapsed() < OFFLINE {
+        if online.elapsed() < OFFLINE && update::healthy() {
             rtc.rwdt.feed();
         }
         let reading = read(&mut bus, &mut address);
@@ -125,25 +132,26 @@ async fn serve(stack: Stack<'static>) {
     loop {
         let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
         let mut line = [0; http::LINE_BYTES];
-        match http::request(&mut socket, PORT, &mut line).await {
+        let served = match http::request(&mut socket, PORT, &mut line).await {
             Some("/") => {
-                http::answer(
-                    &mut socket,
-                    "200 OK",
-                    "text/html; charset=utf-8",
-                    PAGE.as_bytes(),
-                )
-                .await;
+                let kind = "text/html; charset=utf-8";
+                http::answer(&mut socket, "200 OK", kind, PAGE.as_bytes()).await
             }
             Some("/reading") => {
                 let body = json();
-                http::answer(&mut socket, "200 OK", "application/json", body.as_bytes()).await;
+                http::answer(&mut socket, "200 OK", "application/json", body.as_bytes()).await
             }
-            Some(_) => http::not_found(&mut socket).await,
+            Some(_) => {
+                http::not_found(&mut socket).await;
+                false
+            }
             None => {
                 http::refuse(&mut socket).await;
                 continue;
             }
+        };
+        if served {
+            update::works();
         }
         http::finish(&mut socket).await;
     }

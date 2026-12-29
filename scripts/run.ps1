@@ -32,13 +32,9 @@ if (-not $Port) {
 }
 "$Board on $Port"
 
-$features = (@($Board) + $Features) -join ','
-cargo build --release -p esp32p4-boards-firmware --features $features --bin $Program --manifest-path "$root/Cargo.toml"
-if ($LASTEXITCODE) { throw 'build failed' }
-$elf = "$root/target/riscv32imafc-unknown-none-elf/release/$Program"
 $image = [System.IO.Path]::ChangeExtension($Log, '.bin')
-espflash save-image --chip esp32p4 $elf $image
-if ($LASTEXITCODE) { throw 'save-image failed' }
+. "$PSScriptRoot/build.ps1"
+$null = Build-Program $Board $Program $Features $image
 
 $bench = Join-Path $HOME '.claude/bench'
 New-Item -ItemType Directory -Force $bench | Out-Null
@@ -54,6 +50,9 @@ $until = (Get-Date).ToUniversalTime().AddSeconds($Seconds + 300).ToString('yyyy-
 Set-Content $busy "$until`nesp32p4-boards: $Program on the $Board ($Port)"
 try {
   $python = if ($env:ESPTOOL_PYTHON) { $env:ESPTOOL_PYTHON } else { 'python' }
+  # The first slot, and no choice of another: with none, the first boots.
+  & $python -m esptool --chip esp32p4 -p $Port --after no-reset erase-region 0xd000 0x2000
+  if ($LASTEXITCODE) { throw 'erase failed' }
   & $python -m esptool --chip esp32p4 -p $Port write-flash 0x10000 $image
   if ($LASTEXITCODE) { throw 'flash failed' }
   Start-Sleep 1
