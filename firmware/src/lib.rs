@@ -7,6 +7,8 @@
 #[cfg(feature = "nano")]
 pub mod climate;
 #[cfg(feature = "nano")]
+pub mod code;
+#[cfg(feature = "nano")]
 pub mod http;
 #[cfg(feature = "nano")]
 pub mod network;
@@ -14,6 +16,8 @@ pub mod network;
 pub mod random;
 #[cfg(feature = "nano")]
 pub mod update;
+#[cfg(feature = "nano")]
+pub mod webcam;
 
 use esp_hal::{peripherals::Peripherals, time::Instant};
 use esp32p4_boards::usb_host::{self, Host, Page, PortEvent};

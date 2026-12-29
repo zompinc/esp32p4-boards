@@ -1,18 +1,21 @@
-//! Serves the temperature and humidity an `SHT3x` sensor on the
-//! ESP32-P4-NANO reads, as a page for a phone or PC on the same network:
-//! `http://<address>/`. The page follows the readings, and says so when they
-//! stop. `/reading` has the last one as JSON. The sensor is wired as
-//! `docs/bench.md` says; of two, the page shows the first to answer, until
-//! the next start.
+//! Watches a room with the ESP32-P4-NANO: serves the temperature and humidity
+//! an `SHT3x` sensor reads, as a page for a phone or PC on the same network,
+//! `http://<address>/`, and a USB webcam's pictures (`webcam`), if there is
+//! one. The page follows the readings, and says so when they stop. `/reading`
+//! has the last one as JSON. The sensor is wired as `docs/bench.md` says; of
+//! two, the page shows the first to answer, until the next start.
 //!
-//! Anyone on the network can read it, as can a web site that someone there
-//! opens and that points its own name at the board. Nothing can be changed
-//! through it but the program itself, by a signed update (`update`).
+//! The pictures' address has a code, which the console shows at the start and
+//! which stays the same (`code`), so that a server can be set up with it.
+//! Anyone on the network can read the page, as can a web site that someone
+//! there opens and that points its own name at the board. Nothing can be
+//! changed over the network but the program itself, by a signed update
+//! (`update`).
 //!
-//! A watchdog restarts the board when the program stops, as after a panic
-//! (`network` says how a host can cause one), or when the cable is in and no
-//! address comes, or when nobody has said to keep an update in its first
-//! five minutes. It warns nobody by itself.
+//! A watchdog restarts the board when the program or the camera's side of it
+//! stops, as after a panic (`network` says how a host can cause one), or when
+//! the cable is in and no address comes, or when nobody has said to keep an
+//! update in its first five minutes. It warns nobody by itself.
 
 #![no_std]
 #![no_main]
@@ -25,6 +28,8 @@ use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use embassy_time::{Duration, Instant, Ticker};
 use esp_backtrace as _;
 use esp_hal::{
+    flash::{Config, Flash},
+    peripherals::FLASH,
     rng::TrngSource,
     rtc_cntl::{Rtc, RwdtStage},
     timer::timg::TimerGroup,
@@ -32,15 +37,16 @@ use esp_hal::{
 use esp32p4_boards_firmware::{
     banner,
     climate::{ADDRESSES, Bus, Reading},
-    ethernet_pins, http, init, network, update, update_product,
+    code::Code,
+    ethernet_pins, http, init, network, update, update_product, webcam,
 };
-use log::{info, warn};
+use log::{error, info, warn};
 
 esp_bootloader_esp_idf::esp_app_desc!();
-update_product!("climate-page");
+update_product!("room-page");
 
 const PORT: u16 = 80;
-const PAGE: &str = include_str!("climate-page.html");
+const PAGE: &str = include_str!("room-page.html");
 /// How often the sensor is read.
 const EVERY: Duration = Duration::from_secs(2);
 /// Readings between two log lines.
@@ -51,43 +57,63 @@ const WATCHDOG: esp_hal::time::Duration = esp_hal::time::Duration::from_secs(10)
 /// How long the board may have a link and no address before it restarts.
 const OFFLINE: Duration = Duration::from_secs(5 * 60);
 
+/// How long the camera's side may stand still.
+const STUCK: Duration = Duration::from_secs(60);
+
 /// The last reading, and when it was taken.
 static LAST: Mutex<CriticalSectionRawMutex, Cell<Option<(Instant, Reading)>>> =
     Mutex::new(Cell::new(None));
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) {
-    let peripherals = init();
+    let mut peripherals = init();
     // First: what stops before this stays stopped.
     let mut rtc = Rtc::new(peripherals.RTC_TIMER);
     rtc.rwdt.set_timeout(RwdtStage::Stage0, WATCHDOG);
     rtc.rwdt.enable();
     esp_log::init_uart!(peripherals);
-    banner("climate-page");
+    banner("room-page");
     esp_rtos::start(TimerGroup::new(peripherals.TIMG0).timer0);
 
     let mut bus = Bus::start(peripherals.I2C0, peripherals.GPIO7, peripherals.GPIO8);
     let source = TrngSource::new(peripherals.RNG, peripherals.ADC1);
+    let code = code(peripherals.FLASH.reborrow());
     let stack = network::start(spawner, peripherals.ETH, ethernet_pins!(peripherals));
+    let filming = webcam::start(peripherals.USB_HS, peripherals.PSRAM, peripherals.CPU_CTRL);
+    if let Err(error) = filming {
+        error!("no camera: {error:?}");
+    }
     for _ in 0..network::SOCKETS_FREE {
         match serve(stack) {
             Ok(task) => spawner.spawn(task),
             Err(error) => panic!("a task did not start: {error:?}"),
         }
     }
-    update::start(spawner, stack, peripherals.FLASH, "climate-page");
+    update::start(spawner, stack, peripherals.FLASH, "room-page");
     drop(source);
+    match webcam::served(stack, code) {
+        Ok(task) => spawner.spawn(task),
+        Err(error) => panic!("a task did not start: {error:?}"),
+    }
     info!("once there is an address: http://<address>/");
+    info!(
+        "the pictures: http://<address>:{}/{code}/480, or /1080",
+        webcam::PORT
+    );
 
     let mut ticker = Ticker::every(EVERY);
     let mut answered = None;
     let mut address = None;
     let mut online = Instant::now();
+    let mut camera = (webcam::turns(), Instant::now());
     for count in (0..LOG_EVERY).cycle() {
         if stack.is_config_up() || !stack.is_link_up() {
             online = Instant::now();
         }
-        if online.elapsed() < OFFLINE && update::healthy() {
+        if filming.is_err() || webcam::turns() != camera.0 {
+            camera = (webcam::turns(), Instant::now());
+        }
+        if online.elapsed() < OFFLINE && camera.1.elapsed() < STUCK && update::healthy() {
             rtc.rwdt.feed();
         }
         let reading = read(&mut bus, &mut address);
@@ -103,6 +129,18 @@ async fn main(spawner: Spawner) {
         answered = Some(reading.is_some());
         ticker.next().await;
     }
+}
+
+/// The code in the pictures' address.
+fn code(flash: FLASH<'_>) -> Code {
+    let mut flash = match Flash::new(flash, Config::default()) {
+        Ok(flash) => flash,
+        Err(error) => panic!("flash: {error:?}"),
+    };
+    Code::kept(&mut flash).unwrap_or_else(|error| {
+        warn!("no place for the code, so it changes each start: {error:?}");
+        Code::random()
+    })
 }
 
 /// The reading of the sensor at `known`, or while none is, of the first that

@@ -1,5 +1,7 @@
 # Build a program for a board, flash it, reset the board and log its console
-# for a while: one bench run. Prints the log and leaves it in -Log.
+# for a while: one bench run. Prints the log and leaves it in -Log. Some
+# programs' console shows a secret, so that is not in the shared temporary
+# folder.
 #
 #   pwsh scripts/run.ps1 -Board nano -Program usb-webcam-probe -Seconds 90
 #   pwsh scripts/run.ps1 -Board nano -Program usb-webcam-probe -Features psram-pool
@@ -16,7 +18,7 @@ param(
   [int]$Seconds = 60,
   [string]$Serial,
   [string]$Port,
-  [string]$Log = (Join-Path ([System.IO.Path]::GetTempPath()) "$Program.log")
+  [string]$Log = (Join-Path (Split-Path $PSScriptRoot) "target/$Program.log")
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -32,6 +34,8 @@ if (-not $Port) {
 }
 "$Board on $Port"
 
+$Log = [System.IO.Path]::GetFullPath($Log, $PWD.Path)
+New-Item -ItemType Directory -Force (Split-Path $Log) | Out-Null
 $image = [System.IO.Path]::ChangeExtension($Log, '.bin')
 . "$PSScriptRoot/build.ps1"
 $null = Build-Program $Board $Program $Features $image

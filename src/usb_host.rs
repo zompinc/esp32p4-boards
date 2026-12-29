@@ -427,6 +427,13 @@ pub fn poll_port<H: HostTrait>(host: &mut H) -> PortEvent {
     if !port.connected {
         return PortEvent::Gone;
     }
+    open_port(host)
+}
+
+/// Reset the device on the one root port and open it: once more, for one
+/// that did not work the first time. [`poll_port`] does it for one that
+/// came.
+pub fn open_port<H: HostTrait>(host: &mut H) -> PortEvent {
     let speed = match host.reset_root_port(0) {
         RootReset::Ready(speed) => speed,
         other => return PortEvent::ResetFailed(other),

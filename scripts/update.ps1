@@ -1,7 +1,7 @@
 # Build a program, sign it, and send it to a board on the network, which
 # installs it and restarts into it. Then keep it, once it works.
 #
-#   pwsh scripts/update.ps1 -Program climate-page -Address <address>
+#   pwsh scripts/update.ps1 -Program room-page -Address <address>
 #   pwsh scripts/update.ps1 -NewKey
 #
 # -NewKey makes the signing key, once: programs built from then on take
