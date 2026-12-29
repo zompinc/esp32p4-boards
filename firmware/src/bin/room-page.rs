@@ -1,11 +1,11 @@
 //! Watches a room with the ESP32-P4-NANO: serves the temperature and humidity
 //! an `SHT3x` sensor reads, as a page for a phone or PC on the same network,
-//! `http://<address>/`, and a USB webcam's pictures (`webcam`), if there is
-//! one. The page follows the readings, and says so when they stop. `/reading`
+//! `http://<address>/`, and a USB webcam's pictures (`webcam`) and sound
+//! (`microphone`), if there is one. The page follows the readings, and says so when they stop. `/reading`
 //! has the last one as JSON. The sensor is wired as `docs/bench.md` says; of
 //! two, the page shows the first to answer, until the next start.
 //!
-//! The pictures' address has a code, which the console shows at the start and
+//! The pictures' and the sound's address has a code, which the console shows at the start and
 //! which stays the same (`code`), so that a server can be set up with it.
 //! Anyone on the network can read the page, as can a web site that someone
 //! there opens and that points its own name at the board. Nothing can be
@@ -22,7 +22,7 @@
 
 use core::{cell::Cell, fmt::Write};
 
-use embassy_executor::Spawner;
+use embassy_executor::{SpawnError, SpawnToken, Spawner};
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use embassy_time::{Duration, Instant, Ticker};
@@ -38,7 +38,7 @@ use esp32p4_boards_firmware::{
     banner,
     climate::{ADDRESSES, Bus, Reading},
     code::Code,
-    ethernet_pins, http, init, network, update, update_product, webcam,
+    ethernet_pins, http, init, microphone, network, update, update_product, webcam,
 };
 use log::{error, info, warn};
 
@@ -84,21 +84,20 @@ async fn main(spawner: Spawner) {
         error!("no camera: {error:?}");
     }
     for _ in 0..network::SOCKETS_FREE {
-        match serve(stack) {
-            Ok(task) => spawner.spawn(task),
-            Err(error) => panic!("a task did not start: {error:?}"),
-        }
+        start(spawner, serve(stack));
     }
     update::start(spawner, stack, peripherals.FLASH, "room-page");
     drop(source);
-    match webcam::served(stack, code) {
-        Ok(task) => spawner.spawn(task),
-        Err(error) => panic!("a task did not start: {error:?}"),
-    }
+    start(spawner, webcam::served(stack, code));
+    start(spawner, microphone::served(stack, code));
     info!("once there is an address: http://<address>/");
     info!(
         "the pictures: http://<address>:{}/{code}/480, or /1080",
         webcam::PORT
+    );
+    info!(
+        "the sound: http://<address>:{}/{code}/sound",
+        microphone::PORT
     );
 
     let mut ticker = Ticker::every(EVERY);
@@ -131,7 +130,14 @@ async fn main(spawner: Spawner) {
     }
 }
 
-/// The code in the pictures' address.
+fn start<S>(spawner: Spawner, task: Result<SpawnToken<S>, SpawnError>) {
+    match task {
+        Ok(task) => spawner.spawn(task),
+        Err(error) => panic!("a task did not start: {error:?}"),
+    }
+}
+
+/// The code in the pictures' and the sound's address.
 fn code(flash: FLASH<'_>) -> Code {
     let mut flash = match Flash::new(flash, Config::default()) {
         Ok(flash) => flash,

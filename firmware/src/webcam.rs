@@ -9,7 +9,8 @@
 //! newest whole frame goes next: one that ends before the last was taken
 //! replaces it. The log says how it went once the client leaves, since
 //! a line takes the console 13 ms with interrupts off, most of the
-//! isochronous queue. The queue and the frames are in PSRAM.
+//! isochronous queue. The queue and the frames are in PSRAM. `microphone`
+//! has the camera's sound.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -31,7 +32,7 @@ use esp32p4_boards::{
 use log::{error, info, warn};
 use static_cell::ConstStaticCell;
 use usb_host_driver::{
-    host::{CONTROL_BYTES, Data, Error as HostError},
+    host::{CONTROL_BYTES, Data, Error as HostError, Target},
     usb::{CONFIGURATION, Configuration, Setup},
     uvc::{self, Frames, Kind, Webcam},
 };
@@ -39,6 +40,7 @@ use usb_host_driver::{
 use crate::{
     code::Code,
     http::{self, PATIENCE, write_all},
+    microphone::Microphone,
 };
 
 /// How long a camera that did not work is left alone.
@@ -52,8 +54,9 @@ pub const PORT: u16 = 8080;
 const SIZES: [(u16, u16); 2] = [(640, 480), (1920, 1080)];
 /// The address the program gives the camera.
 const CAMERA_ADDRESS: u8 = 1;
-/// The isochronous pool's pages.
-const POOL_PAGES: usize = 128;
+/// The isochronous pool's pages: the most one stream takes, and what most
+/// microphones do.
+const POOL_PAGES: usize = 128 + 8;
 /// A frame's: 1 MiB, over twice a 1920x1080 JPEG.
 const FRAME_PAGES: usize = 256;
 /// One is being read, one is ready and one is being sent.
@@ -238,14 +241,35 @@ fn camera(mut host: usb_host::Host<'static>) -> ! {
         };
         match Webcam::enumerate(usb, target, CAMERA_ADDRESS) {
             Ok(mut webcam) => {
-                if !spared && let Err(error) = expose(usb, &webcam) {
+                let mut bytes = [0; CONTROL_BYTES];
+                let configuration = match configuration(usb, webcam.target(), &mut bytes) {
+                    Ok(configuration) => configuration,
+                    Err(error) => {
+                        warn!("configuration: {error:?}");
+                        &[]
+                    }
+                };
+                if !spared && let Err(error) = expose(usb, &webcam, configuration) {
                     // It may still give a picture, unless the request itself
                     // was too much for it.
                     warn!("exposure: {error:?}");
                     spared = error != HostError::Stall;
                 }
-                info!("camera ready");
-                serve_camera(usb, &mut webcam);
+                let mut microphone = Microphone::find(configuration);
+                info!(
+                    "camera ready, {} a microphone",
+                    if microphone.is_some() {
+                        "with"
+                    } else {
+                        "without"
+                    }
+                );
+                if serve_camera(usb, &mut webcam, &mut microphone) {
+                    failures = FAILURES;
+                }
+                if let Some(microphone) = &mut microphone {
+                    microphone.close(usb, webcam.target());
+                }
                 webcam.release(usb);
                 warn!("the camera went, or stopped");
             }
@@ -256,14 +280,12 @@ fn camera(mut host: usb_host::Host<'static>) -> ! {
     }
 }
 
-/// Have the camera set its exposure time itself, if that is set by hand.
-fn expose(usb: &mut usb_host::Host<'static>, webcam: &Webcam) -> Result<(), HostError> {
-    /// `GET_RES` of the mode: the ones there are.
-    const GET_RES: u8 = 0x84;
-    /// The mode's control selector.
-    const MODE: u8 = 0x02;
-    let target = webcam.target();
-    let mut bytes = [0; CONTROL_BYTES];
+/// The device's configuration descriptor, as much of it as `bytes` holds.
+fn configuration<'a>(
+    usb: &mut usb_host::Host<'static>,
+    target: &Target,
+    bytes: &'a mut [u8; CONTROL_BYTES],
+) -> Result<&'a [u8], HostError> {
     // Its length first: some cameras never end an answer that is shorter
     // than what was asked for.
     let mut length = 9;
@@ -272,12 +294,26 @@ fn expose(usb: &mut usb_host::Host<'static>, webcam: &Webcam) -> Result<(), Host
         let descriptor = Setup::get_descriptor(CONFIGURATION, 0, 0, asked);
         let part = bytes.get_mut(..length).unwrap_or_default();
         usb.control(target, &descriptor, Data::In(part))?;
-        length = Configuration::total_length(&bytes)
+        length = Configuration::total_length(bytes)
             .map_or(9, usize::from)
             .clamp(9, CONTROL_BYTES);
     }
+    Ok(bytes.get(..length).unwrap_or_default())
+}
+
+/// Have the camera set its exposure time itself, if that is set by hand.
+fn expose(
+    usb: &mut usb_host::Host<'static>,
+    webcam: &Webcam,
+    configuration: &[u8],
+) -> Result<(), HostError> {
+    /// `GET_RES` of the mode: the ones there are.
+    const GET_RES: u8 = 0x84;
+    /// The mode's control selector.
+    const MODE: u8 = 0x02;
+    let target = webcam.target();
     let interface = webcam.camera.control;
-    let Some(terminal) = exposure::terminal(&bytes, interface) else {
+    let Some(terminal) = exposure::terminal(configuration, interface) else {
         return Ok(());
     };
     // The driver's requests go to an interface. These are for a terminal of
@@ -313,16 +349,38 @@ fn attached(usb: &usb_host::Host<'static>) -> bool {
     port.connected && port.enabled && !port.changed
 }
 
-/// Stream for each client, until the camera goes or gives no pictures.
-fn serve_camera(usb: &mut usb_host::Host<'static>, webcam: &mut Webcam) {
+/// Stream for each client, until the camera goes or gives no pictures, or
+/// its microphone's failure shows that it no longer works while nobody
+/// watches: whether the USB controller is to start again at once.
+fn serve_camera(
+    usb: &mut usb_host::Host<'static>,
+    webcam: &mut Webcam,
+    microphone: &mut Option<Microphone>,
+) -> bool {
     while attached(usb) {
         turn();
         let wanted = WANTED.load(Ordering::Acquire);
         if wanted == 0 {
+            if let Some(microphone) = microphone {
+                // One that never worked is no reason to stop, unless nothing
+                // of the camera answers.
+                if microphone.turn(usb, webcam.target())
+                    && (microphone.broke()
+                        || configuration(usb, webcam.target(), &mut [0; CONTROL_BYTES]).is_err())
+                {
+                    return true;
+                }
+                if microphone.is_open()
+                    && let Err(error) = usb.service(|_| {})
+                {
+                    error!("service: {error:?}");
+                    return false;
+                }
+            }
             continue;
         }
         let begun = Instant::now();
-        let came = stream(usb, webcam, wanted);
+        let came = stream(usb, webcam, microphone, wanted);
         // `send` gives up after as long without a frame.
         let long = begun.elapsed() + Duration::from_secs(1) >= PATIENCE;
         let stuck = came.is_none_or(|tally| tally.whole == 0 && long);
@@ -333,14 +391,21 @@ fn serve_camera(usb: &mut usb_host::Host<'static>, webcam: &mut Webcam) {
             core::hint::spin_loop();
         }
         if stuck {
-            return;
+            return false;
         }
     }
+    false
 }
 
 /// Read what is `wanted` until it is not any more or the camera goes. `None`
 /// when the camera does not answer.
-fn stream(usb: &mut usb_host::Host<'static>, webcam: &mut Webcam, wanted: u32) -> Option<Tally> {
+fn stream(
+    usb: &mut usb_host::Host<'static>,
+    webcam: &mut Webcam,
+    microphone: &mut Option<Microphone>,
+    wanted: u32,
+) -> Option<Tally> {
+    let target = *webcam.target();
     let mut tally = Some(Tally::default());
     // Gives back the buffers of a stream that was slow to stop.
     if let Err(error) = usb.service(|_| {}) {
@@ -353,7 +418,7 @@ fn stream(usb: &mut usb_host::Host<'static>, webcam: &mut Webcam, wanted: u32) -
         .and_then(|(width, height)| webcam.camera.frame(Kind::Mjpeg, width, height));
     if let Some(format) = format {
         match webcam.start(usb, &format) {
-            Ok(streaming) => tally = Some(read(usb, streaming.iso, wanted)),
+            Ok(streaming) => tally = Some(read(usb, streaming.iso, &target, microphone, wanted)),
             Err(error) => {
                 error!("MJPEG {height} high: {error:?}");
                 if matches!(error, uvc::Error::Host(_) | uvc::Error::Probe) {
@@ -368,7 +433,13 @@ fn stream(usb: &mut usb_host::Host<'static>, webcam: &mut Webcam, wanted: u32) -
     tally
 }
 
-fn read(usb: &mut usb_host::Host<'static>, iso: usize, wanted: u32) -> Tally {
+fn read(
+    usb: &mut usb_host::Host<'static>,
+    iso: usize,
+    target: &Target,
+    microphone: &mut Option<Microphone>,
+    wanted: u32,
+) -> Tally {
     let Some(mut assembly) = Assembly::new() else {
         error!("no memory for a frame");
         return Tally::default();
@@ -379,6 +450,9 @@ fn read(usb: &mut usb_host::Host<'static>, iso: usize, wanted: u32) -> Tally {
     let mut missed = first_missed;
     while WANTED.load(Ordering::Acquire) == wanted && attached(usb) {
         turn();
+        if let Some(microphone) = microphone {
+            microphone.turn(usb, target);
+        }
         let Some(len) = usb.iso_read(iso, &mut packet) else {
             // Caught up: the driver takes what finished.
             if let Err(error) = usb.service(|_| {}) {
@@ -470,19 +544,11 @@ pub async fn serve(stack: Stack<'static>, code: Code) {
     let mut client = 0;
     loop {
         let mut socket = TcpSocket::new(stack, rx, tx);
-        let mut line = [0; http::LINE_BYTES];
-        let Some(path) = http::request(&mut socket, PORT, &mut line).await else {
-            http::refuse(&mut socket).await;
-            continue;
-        };
-        match size(path, code) {
-            Some(size) => {
-                client += 1;
-                stream_to(&mut socket, size, client).await;
-            }
-            None => http::not_found(&mut socket).await,
+        if let Some(size) = http::client(&mut socket, PORT, |path| size(path, code)).await {
+            client += 1;
+            stream_to(&mut socket, size, client).await;
+            http::finish(&mut socket).await;
         }
-        http::finish(&mut socket).await;
     }
 }
 

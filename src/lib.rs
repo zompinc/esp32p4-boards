@@ -21,6 +21,8 @@ pub mod nano;
 pub mod update;
 #[cfg(feature = "usb-host")]
 pub mod usb_host;
+#[cfg(any(test, feature = "usb-host"))]
+pub mod wav;
 pub mod wt99p4c5_s1;
 
 /// What a board wires where, by GPIO number.
