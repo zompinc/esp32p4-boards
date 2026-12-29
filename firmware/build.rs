@@ -24,8 +24,11 @@ fn main() {
     println!("cargo:rerun-if-changed=../version.json");
     // Rerun on a commit or checkout. In a worktree `.git` is a file, so ask
     // git where HEAD, its log and the index are rather than naming `.git/HEAD`.
-    for path in ["HEAD", "logs/HEAD", "index"] {
-        if let Some(p) = git(&["rev-parse", "--git-path", path]) {
+    for path in ["HEAD", "logs/HEAD", "index", "shallow"] {
+        if let Some(p) = git(&["rev-parse", "--git-path", path])
+            // Cargo reruns each time for one that is not there.
+            && std::path::Path::new(&p).exists()
+        {
             println!("cargo:rerun-if-changed={p}");
         }
     }
@@ -49,6 +52,10 @@ fn nbgv_version() -> Result<String, String> {
     }
     let context = GitContext::create(".", None, GitEngine::ReadOnly)
         .map_err(|e| format!("opening the repository: {e}"))?;
+    // It counts commits, so without all of them too few.
+    if context.is_shallow() || context.git_commit_id().is_none() {
+        return Err("the repository does not have its whole history".to_owned());
+    }
     let oracle =
         VersionOracle::new(&context, None).map_err(|e| format!("calculating the version: {e}"))?;
     Ok(oracle.assembly_informational_version())
