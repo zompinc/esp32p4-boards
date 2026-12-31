@@ -95,7 +95,7 @@ impl Step {
 /// column and row, how far it steps, and where in that the picture begins.
 /// The first ones are multiples of four and the beginnings even, so that all
 /// have the same Bayer order.
-const fn window(view: View, size: Size) -> [(u16, u8); 23] {
+const fn window(view: View, size: Size) -> [(u16, u8); 31] {
     const fn high(value: u16) -> u8 {
         value.to_be_bytes()[0]
     }
@@ -110,11 +110,23 @@ const fn window(view: View, size: Size) -> [(u16, u8); 23] {
         (View::Middle, _) => ((640, 480), (1951, 1455), (8, 4)),
     };
     let (width, height) = size.pixels();
-    // The analog side's, as the drivers have them with and without binning.
-    let (odd_even, analog) = match step {
-        Step::One => (0x11, (0x5B, 0x04, 0x12)),
-        Step::Two => (0x31, (0x59, 0x00, 0x52)),
-        Step::Four => (0x35, (0x59, 0x00, 0x52)),
+    let odd_even = match step {
+        Step::One => 0x11,
+        Step::Two => 0x31,
+        Step::Four => 0x35,
+    };
+    // The analog side's and the lines for the black level, as the drivers have
+    // them with and without binning, and a line's length in clocks: without
+    // binning the picture is all white with the shorter one.
+    let (analog, black, line) = match step {
+        Step::One => ((0x5B, 0x04, 0x12, 0x03), 4, 2416),
+        Step::Two | Step::Four => ((0x59, 0x00, 0x52, 0x0F), 2, 1896),
+    };
+    // Lamps flicker with the mains: the exposure goes by this many lines at 50
+    // and at 60 Hz.
+    let flicker = match step {
+        Step::One => (231, 193),
+        Step::Two | Step::Four => (295, 246),
     };
     // A picture's lines with the pause after it.
     let lines = match size {
@@ -125,6 +137,14 @@ const fn window(view: View, size: Size) -> [(u16, u8); 23] {
         (0x3612, analog.0),
         (0x3618, analog.1),
         (0x3709, analog.2),
+        (0x370C, analog.3),
+        (0x380C, high(line)),
+        (0x380D, low(line)),
+        (0x3A08, high(flicker.0)),
+        (0x3A09, low(flicker.0)),
+        (0x3A0A, high(flicker.1)),
+        (0x3A0B, low(flicker.1)),
+        (0x4004, black),
         (0x3808, high(width)),
         (0x3809, low(width)),
         (0x380A, high(height)),
@@ -149,14 +169,13 @@ const fn window(view: View, size: Size) -> [(u16, u8); 23] {
 }
 
 /// The mode, register by register, but for its [`window`] and size.
-const RAW8: [(u16, u8); 65] = [
+const RAW8: [(u16, u8); 57] = [
     (0x3034, 0x18),
     (0x3035, 0x41),
     (0x3036, 0x80),
     (0x303C, 0x11),
     (0x3106, 0xF5),
     (0x3827, 0xEC),
-    (0x370C, 0x0F),
     (0x5000, 0xFF),
     (0x583E, 0xF0),
     (0x583F, 0x20),
@@ -176,8 +195,6 @@ const RAW8: [(u16, u8); 65] = [
     (0x3C01, 0x80),
     (0x3C00, 0x40),
     (0x3B07, 0x0C),
-    (0x380C, 0x07),
-    (0x380D, 0x68),
     (0x3708, 0x64),
     (0x3630, 0x2E),
     (0x3632, 0xE2),
@@ -197,10 +214,6 @@ const RAW8: [(u16, u8); 65] = [
     (0x3F05, 0x02),
     (0x3F06, 0x10),
     (0x3F01, 0x0A),
-    (0x3A08, 0x01),
-    (0x3A09, 0x27),
-    (0x3A0A, 0x00),
-    (0x3A0B, 0xF6),
     (0x3A0D, 0x04),
     (0x3A0E, 0x03),
     (0x3A0F, 0x58),
@@ -210,7 +223,6 @@ const RAW8: [(u16, u8); 65] = [
     (0x3A11, 0x60),
     (0x3A1F, 0x28),
     (0x4001, 0x02),
-    (0x4004, 0x02),
     (0x4000, 0x09),
     (0x4837, 0x28),
     (0x4050, 0x6E),
@@ -259,8 +271,8 @@ impl<B: I2c> Ov5647<B> {
     /// upside down. Their Bayer order is GRBG then, and otherwise GBRG.
     ///
     /// It may [`stream`](Self::stream) meanwhile, but the picture under way may
-    /// then not be whole. Do not stop it for this: the receiver took nothing
-    /// more from one that was started again. [`set_up`](Self::set_up) shows
+    /// then not be whole. For another size, stop it first, and start the
+    /// receiver again before it. [`set_up`](Self::set_up) shows
     /// all, small and not turned.
     ///
     /// # Errors
@@ -457,6 +469,8 @@ mod tests {
             assert_eq!((odd + even) / 2, step);
             let (width, height) = size.pixels();
             assert_eq!((of(0x3808), of(0x380A)), (width, height));
+            // Without this the picture is white.
+            assert!(step > 1 || of(0x380C) >= 2416);
             // The rows it reads, and some.
             assert!(of(0x380E) >= (of(0x3806) + 1 - of(0x3802)) / step + 8);
             for (from, to, at, size, all) in [

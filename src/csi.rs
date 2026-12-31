@@ -130,6 +130,7 @@ pub enum Error {
 /// The receiver.
 pub struct Csi {
     _channel: VDMA_CH0<'static>,
+    lane_mbps: u16,
     pixels: Pixels,
     bytes: usize,
     /// Those, in the DMA's 64-bit words.
@@ -202,6 +203,7 @@ impl Csi {
         start_dma(&on);
         Self {
             _channel: channel,
+            lane_mbps,
             pixels,
             bytes: bytes as usize,
             words: bytes / 8,
@@ -210,19 +212,22 @@ impl Csi {
         }
     }
 
-    /// Take the next pictures to have this size, as a sensor that changes it
-    /// needs. Whether it does: not while a picture is under way.
+    /// Start again for pictures of this size. As for [`new`](Self::new), the
+    /// lanes must idle by now, and the pictures not have started: it takes
+    /// nothing from a sensor that changes their size, or stops, without this.
+    /// Whether it did: not while a picture is under way.
     ///
     /// # Panics
     ///
     /// As [`new`](Self::new).
-    pub fn set_size(&mut self, (width, height): (u16, u16)) -> bool {
+    pub fn restart(&mut self, (width, height): (u16, u16)) -> bool {
         let bytes = bytes((width, height), self.pixels);
         if self.under_way.is_some() || self.stuck {
             return false;
         }
         let on = registers();
         start_bridge(&on, width, height);
+        start_host(&on, self.lane_mbps);
         let coloured = on.isp.cntl().read().color_en().bit_is_set();
         start_isp(&on, width, height, self.pixels);
         on.isp.cntl().modify(|_, w| w.color_en().bit(coloured));
@@ -238,9 +243,19 @@ impl Csi {
             return;
         }
         let isp = registers().isp;
-        // SAFETY: the field takes each value.
-        isp.color_ctrl()
-            .modify(|_, w| unsafe { w.color_saturation().bits(saturation) });
+        // All of it: what is there from the start has no contrast, which is
+        // black.
+        // SAFETY: the fields take each value; 128 and 0 leave the picture.
+        isp.color_ctrl().write(|w| unsafe {
+            w.bits(0)
+                .color_saturation()
+                .bits(saturation)
+                .color_contrast()
+                .bits(128)
+        });
+        // The stage takes that with the next picture, and only if told to.
+        isp.shadow_reg_ctrl()
+            .modify(|_, w| w.color_update().set_bit());
         isp.cntl().modify(|_, w| w.color_en().set_bit());
     }
 
