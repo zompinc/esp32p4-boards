@@ -11,6 +11,9 @@
 //! It shares the D-PHYs' supply and the DMA controller with esp-hal's
 //! MIPI-DSI driver, which turns both off when dropped and knows nothing of
 //! this one: use one or the other.
+//!
+//! esp-hal's `Psram::new` also sets that supply: start the PSRAM first, or no
+//! picture comes.
 
 use crate::{
     csi_gamma::{self, CURVE},
