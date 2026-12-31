@@ -149,9 +149,8 @@ pub struct Csi {
 }
 
 struct UnderWay {
-    picture: DmaAlignedMut<'static, [u8]>,
-    /// The buffer's memory behind it.
-    spare: &'static mut [u8],
+    /// The buffer's, the picture's place and what is behind it.
+    memory: &'static mut [u8],
     since: Instant,
 }
 
@@ -193,7 +192,8 @@ impl Csi {
     /// # Panics
     ///
     /// When a line is not a multiple of eight pixels, or the lines are not
-    /// even: the DMA moves eight bytes at a time.
+    /// even: the DMA moves eight bytes at a time. When the picture's bytes are
+    /// not a multiple of 128, a cache line.
     #[must_use]
     pub fn new(
         channel: VDMA_CH0<'static>,
@@ -203,6 +203,7 @@ impl Csi {
     ) -> Self {
         let bytes = bytes((width, height), pixels);
         power_lanes();
+        start_clocks(&registers());
         start(lane_mbps, (width, height), pixels);
         Self {
             _channel: channel,
@@ -220,6 +221,9 @@ impl Csi {
     /// lanes must idle by now, and the pictures not have started: it takes
     /// nothing from a sensor that changes their size, or stops, without this.
     /// It also gets the image processor out of the errors that it stays in.
+    ///
+    /// It writes to the chip's shared reset register: nothing else may start
+    /// or reset a peripheral at that moment, also not from the other core.
     /// Whether it did: not while a picture is under way.
     ///
     /// # Panics
@@ -294,12 +298,11 @@ impl Csi {
         if !room || !aligned || self.under_way.is_some() || self.stuck {
             return Err(Error::Buffer(buffer));
         }
-        let (picture, spare) = buffer.memory.split_at_mut(self.bytes);
-        let place = u32::try_from(picture.as_ptr().addr()).unwrap_or(u32::MAX);
-        let Ok(mut picture) = DmaAlignedMut::new(picture) else {
+        let Buffer { memory, len } = buffer;
+        let place = u32::try_from(memory.as_ptr().addr()).unwrap_or(u32::MAX);
+        let Ok(mut picture) = DmaAlignedMut::new(&mut memory[..self.bytes]) else {
             // Aligned as it is, it can only be memory the DMA cannot reach.
-            self.stuck = true;
-            return Err(Error::Stuck(Fault::default()));
+            return Err(Error::Buffer(Buffer { memory, len }));
         };
         // Nothing dirty may land on the picture later.
         picture.writeback();
@@ -349,8 +352,7 @@ impl Csi {
             });
         }
         self.under_way = Some(UnderWay {
-            picture,
-            spare,
+            memory,
             since: Instant::now(),
         });
         enable_channel(&on, true);
@@ -373,7 +375,7 @@ impl Csi {
     /// it was.
     pub fn poll(&mut self, patience: Duration) -> Option<Result<Buffer, Error>> {
         let under_way = self.under_way.as_ref()?;
-        let place = under_way.picture.as_ptr().addr();
+        let place = under_way.memory.as_ptr().addr();
         let on = registers();
         let channel = on.dma.ch(0);
         let mut fault = Fault {
@@ -395,9 +397,9 @@ impl Csi {
         }
         let stopped = stop(&on);
         fault.bytes = written();
-        let UnderWay { picture, spare, .. } = self.under_way.take()?;
+        let UnderWay { memory, .. } = self.under_way.take()?;
         assert!(
-            fault.bytes <= self.bytes + spare.len(),
+            fault.bytes <= memory.len(),
             "a picture went past its memory: {fault:?}"
         );
         if !stopped {
@@ -405,9 +407,15 @@ impl Csi {
             // The DMA may still write to the buffer, so nobody gets it back.
             return Some(Err(Error::Stuck(fault)));
         }
-        picture.invalidate();
-        let buffer = join(picture.into_inner(), spare);
-        Some(if failed || fault.bytes != self.bytes {
+        // It was aligned in `begin`.
+        let seen = DmaAlignedMut::new(&mut memory[..self.bytes])
+            .map(|picture| picture.invalidate())
+            .is_ok();
+        let buffer = Buffer {
+            memory,
+            len: self.bytes,
+        };
+        Some(if failed || !seen || fault.bytes != self.bytes {
             Err(Error::Picture(fault, buffer))
         } else {
             Ok(buffer)
@@ -418,11 +426,28 @@ impl Csi {
 /// Reset it all, and set it up.
 fn start(lane_mbps: u16, (width, height): (u16, u16), pixels: Pixels) {
     let on = registers();
-    start_clocks(&on);
+    reset(&on);
     start_bridge(&on, width, height);
     start_host(&on, lane_mbps);
     start_isp(&on, width, height, pixels);
     start_dma(&on);
+}
+
+/// Reset the receiver, the image processor and the DMA controller.
+fn reset(on: &Registers) {
+    let clocks = on.clocks;
+    clocks.hp_rst_en0().modify(|_, w| {
+        w.rst_en_csi_host().set_bit();
+        w.rst_en_csi_brg().set_bit();
+        w.rst_en_gdma().set_bit();
+        w.rst_en_isp().set_bit()
+    });
+    clocks.hp_rst_en0().modify(|_, w| {
+        w.rst_en_csi_host().clear_bit();
+        w.rst_en_csi_brg().clear_bit();
+        w.rst_en_gdma().clear_bit();
+        w.rst_en_isp().clear_bit()
+    });
 }
 
 /// The bytes of such a picture.
@@ -432,21 +457,15 @@ fn bytes((width, height): (u16, u16), pixels: Pixels) -> u32 {
         "{width} by {height} pixels"
     );
     let area = u32::from(width) * u32::from(height);
-    match pixels {
+    let bytes = match pixels {
         Pixels::Raw => area,
         Pixels::Yuv420(_) => area / 2 * 3,
-    }
-}
-
-/// The buffer that [`Csi::begin`] split into these.
-#[expect(unsafe_code, reason = "no safe way to undo a split")]
-fn join(picture: &'static mut [u8], spare: &'static mut [u8]) -> Buffer {
-    let len = picture.len();
-    assert!(core::ptr::eq(picture.as_ptr_range().end, spare.as_ptr()));
-    // SAFETY: both were one slice, one behind the other, and are given up.
-    let memory =
-        unsafe { core::slice::from_raw_parts_mut(picture.as_mut_ptr(), len + spare.len()) };
-    Buffer { memory, len }
+    };
+    assert!(
+        bytes.is_multiple_of(128),
+        "{bytes} bytes are no whole cache lines"
+    );
+    bytes
 }
 
 /// The D-PHYs' own supply: the chip's third LDO, at 2.5 V.
@@ -476,18 +495,6 @@ fn start_clocks(on: &Registers) {
     clocks
         .soc_clk_ctrl0()
         .modify(|_, w| w.gdma_cpu_clk_en().set_bit());
-    clocks.hp_rst_en0().modify(|_, w| {
-        w.rst_en_csi_host().set_bit();
-        w.rst_en_csi_brg().set_bit();
-        w.rst_en_gdma().set_bit();
-        w.rst_en_isp().set_bit()
-    });
-    clocks.hp_rst_en0().modify(|_, w| {
-        w.rst_en_csi_host().clear_bit();
-        w.rst_en_csi_brg().clear_bit();
-        w.rst_en_gdma().clear_bit();
-        w.rst_en_isp().clear_bit()
-    });
     // The D-PHY's setup runs at 20 MHz.
     clocks
         .ref_clk_ctrl2()
