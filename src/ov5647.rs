@@ -5,7 +5,10 @@
 //!
 //! The settings are those of Espressif's `esp_cam_sensor`
 //! (`sensors/ov5647`, commit on master in December 2026, Copyright 2024-2025
-//! Espressif Systems (Shanghai) CO LTD, Apache-2.0), changed only in form.
+//! Espressif Systems (Shanghai) CO LTD, Apache-2.0), changed in form and in
+//! what the picture covers: theirs is the middle of the view, 800 by 640,
+//! and this is nearly all of it, with the window and steps that Linux's
+//! driver uses for its 640 by 480.
 
 use embedded_hal::{delay::DelayNs, i2c::I2c};
 
@@ -15,10 +18,11 @@ pub const ADDRESS: u8 = 0x36;
 pub const ID: u16 = 0x5647;
 
 /// A picture's width and height, in the one mode so far: 8-bit raw Bayer,
-/// binned two by two, at 50 pictures a second.
-pub const WIDTH: u16 = 800;
+/// nearly all of the sensor's view, at about 36 pictures a second. Of its
+/// pixels it takes one in four each way, some of them binned.
+pub const WIDTH: u16 = 640;
 /// The height.
-pub const HEIGHT: u16 = 640;
+pub const HEIGHT: u16 = 480;
 /// What each of its two lanes carries, in Mbit/s.
 pub const LANE_MBPS: u16 = 400;
 
@@ -43,7 +47,7 @@ const ROWS_BINNED: u8 = 0x41;
 const COLUMNS_BINNED: u8 = 0x01;
 
 /// The mode, register by register.
-const RAW8_800X640: [(u16, u8); 90] = [
+const RAW8_640X480: [(u16, u8); 90] = [
     (0x3034, 0x18),
     (0x3035, 0x41),
     (0x3036, 0x80),
@@ -78,24 +82,24 @@ const RAW8_800X640: [(u16, u8); 90] = [
     (0x380D, 0x68),
     (0x380E, 0x03),
     (0x380F, 0xD8),
-    (0x3814, 0x31),
-    (0x3815, 0x31),
+    (0x3814, 0x35),
+    (0x3815, 0x35),
     (0x3708, 0x64),
     (0x3709, 0x52),
-    (0x3800, 0x01),
-    (0x3801, 0xF4),
+    (0x3800, 0x00),
+    (0x3801, 0x10),
     (0x3802, 0x00),
     (0x3803, 0x00),
     (0x3804, 0x0A),
-    (0x3805, 0x3F),
+    (0x3805, 0x2F),
     (0x3806, 0x07),
-    (0x3807, 0xA1),
-    (0x3808, 0x03),
-    (0x3809, 0x20),
-    (0x380A, 0x02),
-    (0x380B, 0x80),
+    (0x3807, 0x9F),
+    (0x3808, 0x02),
+    (0x3809, 0x80),
+    (0x380A, 0x01),
+    (0x380B, 0xE0),
     (0x3810, 0x00),
-    (0x3811, 0x08),
+    (0x3811, 0x04),
     (0x3812, 0x00),
     (0x3813, 0x00),
     (0x3630, 0x2E),
@@ -168,7 +172,7 @@ impl<B: I2c> Ov5647<B> {
         self.write(RESET, 1)?;
         delay.delay_ms(10);
         self.write(LANES, LANES_OFF)?;
-        for (register, value) in RAW8_800X640 {
+        for (register, value) in RAW8_640X480 {
             self.write(register, value)?;
         }
         Ok(())
@@ -294,7 +298,7 @@ mod tests {
         let mut camera = Ov5647::new(Sensor::default());
         camera.turn().unwrap();
         for (register, turned) in camera.0.0 {
-            let (_, before) = RAW8_800X640.iter().find(|(r, _)| *r == register).unwrap();
+            let (_, before) = RAW8_640X480.iter().find(|(r, _)| *r == register).unwrap();
             assert_eq!(before ^ turned, REVERSED);
         }
     }
@@ -302,7 +306,7 @@ mod tests {
     #[test]
     fn the_mode_is_the_size_it_says() {
         let of = |register| {
-            RAW8_800X640
+            RAW8_640X480
                 .iter()
                 .rfind(|(r, _)| *r == register)
                 .unwrap()
@@ -310,5 +314,14 @@ mod tests {
         };
         assert_eq!(u16::from_be_bytes([of(0x3808), of(0x3809)]), WIDTH);
         assert_eq!(u16::from_be_bytes([of(0x380A), of(0x380B)]), HEIGHT);
+        // The window it reads has room for that, one pixel in four.
+        let across = |from, to| {
+            u16::from_be_bytes([of(to), of(to + 1)]) + 1
+                - u16::from_be_bytes([of(from), of(from + 1)])
+        };
+        assert_eq!((of(0x3814), of(0x3815)), (0x35, 0x35));
+        let offset = u16::from_be_bytes([of(0x3810), of(0x3811)]);
+        assert!(across(0x3800, 0x3804) / 4 >= WIDTH + offset);
+        assert!(across(0x3802, 0x3806) / 4 >= HEIGHT);
     }
 }
