@@ -15,11 +15,9 @@
 //! esp-hal's `Psram::new` also sets that supply: start the PSRAM first, or no
 //! picture comes.
 //!
-//! The DMA controller goes on for as long as the sensor sends lines, and only
-//! [`Csi::poll`] stops it. So a buffer is twice as long as a picture, and a
-//! program that lets more than a picture's time go by between two calls,
-//! while a sensor sends a picture without an end, panics at the next one:
-//! memory that is not the buffer's may have changed.
+//! The DMA controller counts a picture's bytes, unlike in ESP-IDF, where the
+//! receiver says when one ends. So nothing is ever written past a buffer,
+//! whatever the camera sends and however late the program looks.
 
 use crate::{
     csi_gamma::{self, CURVE},
@@ -44,6 +42,8 @@ const PIXELS_TO: u8 = 0x2F;
 /// The DMA channel's errors, and its end.
 const DMA_ERRORS: u32 = 0x023F_7FE0;
 const DMA_DONE: u32 = 1 << 1;
+/// The receiver's: the lanes' and packets' that spoil a picture.
+const HOST_ERRORS: u32 = 0x3F;
 /// The bridge's errors: too few or too many lines, a picture cut short, and
 /// two overflows. Its last event, bit 5, only says that it took the DMA's
 /// settings, as it does for each picture.
@@ -75,7 +75,8 @@ pub enum Pixels {
     Raw,
     /// In colour and as bright as screens expect, three bytes for two
     /// pixels: `Cb, Y, Y` in even lines and `Cr, Y, Y` in odd ones, BT.601
-    /// in full range. esp-hal's JPEG encoder calls it `Yuv420Packed`.
+    /// in full range. esp-hal's JPEG encoder calls it `Yuv420Packed`. The
+    /// brightness is for a sensor whose black is 4 of 256, as the OV5647's.
     Yuv420(Bayer),
 }
 
@@ -84,7 +85,9 @@ pub enum Pixels {
 pub struct Fault {
     /// The DMA channel's `INTSTATUS0`.
     pub dma: u32,
-    /// The receiver's `INT_ST_MAIN`: the lanes and packets.
+    /// The receiver's `INT_ST_MAIN`: the lanes and packets. Those that were
+    /// put right, and those of a kind it does not know, do not make a picture
+    /// fail.
     pub host: u32,
     /// The bridge's `INT_RAW`: lines, pictures and the FIFO.
     pub bridge: u32,
@@ -95,9 +98,7 @@ pub struct Fault {
     pub bytes: usize,
 }
 
-/// Memory for one picture, with as much again behind it: the camera says when
-/// a picture ends, not the DMA, so one with too many lines is written past its
-/// end until [`Csi::poll`] sees that.
+/// Memory for one picture.
 #[derive(Debug)]
 pub struct Buffer {
     memory: &'static mut [u8],
@@ -106,7 +107,7 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    /// The `memory` for pictures of up to half its length. It is aligned to
+    /// The `memory` for pictures of up to its length. It is aligned to
     /// 128 bytes.
     #[must_use]
     pub const fn new(memory: &'static mut [u8]) -> Self {
@@ -149,7 +150,7 @@ pub struct Csi {
 }
 
 struct UnderWay {
-    /// The buffer's, the picture's place and what is behind it.
+    /// The buffer's.
     memory: &'static mut [u8],
     since: Instant,
 }
@@ -176,6 +177,15 @@ fn registers() -> Registers {
             bridge: &*MIPI_CSI_BRIDGE::PTR,
             isp: &*ISP::PTR,
             dma: &*DMA::PTR,
+        }
+    }
+}
+
+impl Drop for Csi {
+    /// Leave the receiver off. A buffer that is still being written is lost.
+    fn drop(&mut self) {
+        if self.under_way.is_some() {
+            stop(&registers());
         }
     }
 }
@@ -225,10 +235,12 @@ impl Csi {
     ///
     /// It writes to the chip's shared reset register: nothing else may start
     /// or reset a peripheral at that moment, also not from the other core.
+    /// esp-hal's `Jpeg` is one that does, when it is created or dropped.
     ///
     /// # Panics
     ///
     /// As [`new`](Self::new).
+    #[must_use]
     pub fn restart(&mut self, (width, height): (u16, u16)) -> bool {
         let bytes = bytes((width, height), self.pixels);
         if self.under_way.is_some() || self.stuck {
@@ -284,8 +296,7 @@ impl Csi {
     }
 
     /// Have the next picture written to `buffer`; [`poll`](Self::poll) gives
-    /// it back. Poll at least every 20 ms: the buffer has room for a picture
-    /// with too many lines only for about as long as a picture takes.
+    /// it back.
     ///
     /// # Errors
     ///
@@ -294,7 +305,7 @@ impl Csi {
     #[expect(unsafe_code, reason = "registers without a driver")]
     pub fn begin(&mut self, buffer: Buffer) -> Result<(), Error> {
         let aligned = buffer.memory.as_ptr().addr().is_multiple_of(128);
-        let room = buffer.memory.len() / 2 >= self.bytes;
+        let room = buffer.memory.len() >= self.bytes;
         if !room || !aligned || self.under_way.is_some() || self.stuck {
             return Err(Error::Buffer(buffer));
         }
@@ -315,8 +326,7 @@ impl Csi {
             on.bridge.int_clr().write(|w| w.bits(0x3F));
             on.isp.int_clr().write(|w| w.bits(u32::MAX));
         }
-        // Reading it clears it.
-        on.host.int_st_main().read();
+        take_host_errors(&on);
         // An empty FIFO.
         on.bridge.csi_en().modify(|_, w| w.csi_brig_rst().set_bit());
         on.bridge
@@ -324,11 +334,8 @@ impl Csi {
             .modify(|_, w| w.csi_brig_rst().clear_bit());
 
         // SAFETY: the DMA reads the FIFO, and writes a picture's bytes at
-        // `place`, the buffer's, which is held in `under_way` until the
-        // channel has stopped. A camera that sends more lines than it should
-        // has them written behind that, as the bridge ends the block and not
-        // its length: to what is behind it, held as well, until `poll` stops it.
-        // `poll` panics when that was not enough.
+        // `place` and no more: it counts them itself. They are the buffer's,
+        // which is held in `under_way` until the channel has stopped.
         unsafe {
             channel.sar0().write(|w| w.ch1_sar0().bits(FIFO));
             channel.sar1().write(|w| w.bits(0));
@@ -367,12 +374,6 @@ impl Csi {
     /// # Errors
     ///
     /// When the picture is not whole.
-    ///
-    /// # Panics
-    ///
-    /// When the picture was so much too long, or polled so late, that it was
-    /// written past the buffer's spare half: other memory is then not what
-    /// it was.
     pub fn poll(&mut self, patience: Duration) -> Option<Result<Buffer, Error>> {
         let under_way = self.under_way.as_ref()?;
         let place = under_way.memory.as_ptr().addr();
@@ -380,17 +381,15 @@ impl Csi {
         let channel = on.dma.ch(0);
         let mut fault = Fault {
             dma: channel.intstatus0().read().bits(),
-            // Reading it clears it: each error is seen once, here.
-            host: on.host.int_st_main().read().bits(),
+            host: take_host_errors(&on),
             bridge: on.bridge.int_raw().read().bits(),
             isp: on.isp.int_raw().read().bits() & ISP_ERRORS,
             bytes: 0,
         };
         let written = || (channel.dar0().read().bits() as usize).saturating_sub(place);
         let failed = fault.dma & DMA_ERRORS != 0
-            || fault.host != 0
+            || fault.host & HOST_ERRORS != 0
             || fault.bridge & BRIDGE_ERRORS != 0
-            || written() > self.bytes
             || under_way.since.elapsed() > patience;
         if !failed && fault.dma & DMA_DONE == 0 {
             return None;
@@ -398,10 +397,6 @@ impl Csi {
         let stopped = stop(&on);
         fault.bytes = written();
         let UnderWay { memory, .. } = self.under_way.take()?;
-        assert!(
-            fault.bytes <= memory.len(),
-            "a picture went past its memory: {fault:?}"
-        );
         if !stopped {
             self.stuck = true;
             // The DMA may still write to the buffer, so nobody gets it back.
@@ -553,7 +548,8 @@ fn start_bridge(on: &Registers, width: u16, height: u16) {
             w.dma_burst_len().bits(BURST_WORDS);
             w.dma_cfg_upd_by_blk().clear_bit();
             w.dma_force_rd_status().clear_bit();
-            w.csi_dma_flow_controller().set_bit()
+            // The DMA counts the bytes.
+            w.csi_dma_flow_controller().clear_bit()
         });
     }
     // Pixels stay as they come.
@@ -602,6 +598,38 @@ fn start_host(on: &Registers, lane_mbps: u16) {
     host.vc_extension().modify(|_, w| w.vcx().set_bit());
     host.scrambling()
         .modify(|_, w| w.scramble_enable().clear_bit());
+    // Without this it reports no error at all.
+    // SAFETY: each bit lets one error show; no interrupt is connected.
+    unsafe {
+        host.int_msk_phy_fatal().write(|w| w.bits(u32::MAX));
+        host.int_msk_pkt_fatal().write(|w| w.bits(u32::MAX));
+        host.int_msk_bndry_frame_fatal().write(|w| w.bits(u32::MAX));
+        host.int_msk_seq_frame_fatal().write(|w| w.bits(u32::MAX));
+        host.int_msk_crc_frame_fatal().write(|w| w.bits(u32::MAX));
+        host.int_msk_pld_crc_fatal().write(|w| w.bits(u32::MAX));
+        host.int_msk_data_id().write(|w| w.bits(u32::MAX));
+        host.int_msk_ecc_corrected().write(|w| w.bits(u32::MAX));
+        host.int_msk_phy().write(|w| w.bits(u32::MAX));
+    }
+}
+
+/// The receiver's `INT_ST_MAIN`, cleared: its bits stay until each group's
+/// own register is read.
+fn take_host_errors(on: &Registers) -> u32 {
+    let host = on.host;
+    let errors = host.int_st_main().read().bits();
+    if errors != 0 {
+        host.int_st_phy_fatal().read();
+        host.int_st_pkt_fatal().read();
+        host.int_st_bndry_frame_fatal().read();
+        host.int_st_seq_frame_fatal().read();
+        host.int_st_crc_frame_fatal().read();
+        host.int_st_pld_crc_fatal().read();
+        host.int_st_data_id().read();
+        host.int_st_ecc_corrected().read();
+        host.int_st_phy().read();
+    }
+    errors
 }
 
 /// The image processor, which every picture goes through, also when it
@@ -701,8 +729,8 @@ fn start_dma(on: &Registers) {
         .modify(|_, w| w.dmac_en().set_bit().int_en().clear_bit());
     enable_channel(on, false);
     let channel = on.dma.ch(0);
-    // SAFETY: values from ESP-IDF's channel, but for one write under way at
-    // a time, without which writes to PSRAM can stall (esp-rs/esp-hal#6739).
+    // SAFETY: values from ESP-IDF's channel, but for who counts, and for one
+    // write under way at a time, without which writes to PSRAM can stall (esp-rs/esp-hal#6739).
     unsafe {
         channel.cfg0().write(|w| {
             w.ch1_src_multblk_type()
@@ -711,9 +739,9 @@ fn start_dma(on: &Registers) {
                 .bits(0)
         });
         channel.cfg1().write(|w| {
-            // Peripheral to memory, and the peripheral, 1, says when.
+            // From a peripheral, 1, to memory, and this channel counts.
             w.ch1_tt_fc()
-                .bits(4)
+                .bits(2)
                 .ch1_src_per()
                 .bits(1)
                 .ch1_dst_per()

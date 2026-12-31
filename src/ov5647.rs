@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! The OV5647 camera sensor: a ribbon camera with two MIPI-CSI lanes. This
 //! sets it up over its control bus; the pictures go to a CSI receiver.
 //!
@@ -7,8 +9,8 @@
 //! which on some boards is the header's.
 //!
 //! The settings are those of Espressif's `esp_cam_sensor`
-//! (`sensors/ov5647`, commit on master in December 2026, Copyright 2024-2025
-//! Espressif Systems (Shanghai) CO LTD, Apache-2.0), changed in form and in
+//! (`sensors/ov5647`, commit b22f48d1, Copyright 2024-2026 Espressif Systems
+//! (Shanghai) CO LTD, Apache-2.0), changed in form and in
 //! what the picture covers: theirs is the middle of the view, 800 by 640.
 //! These have the steps of Linux's driver for other sizes ([`View`],
 //! [`Size`]).
