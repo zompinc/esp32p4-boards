@@ -26,6 +26,8 @@ const STREAM: u16 = 0x0100;
 const RESET: u16 = 0x0103;
 const ID_HIGH: u16 = 0x300A;
 const ID_LOW: u16 = 0x300B;
+const ROWS: u16 = 0x3820;
+const COLUMNS: u16 = 0x3821;
 const LANES: u16 = 0x4800;
 const TEST_PATTERN: u16 = 0x503D;
 
@@ -34,6 +36,12 @@ const TEST_PATTERN: u16 = 0x503D;
 const LANES_OFF: u8 = 1;
 const LANES_IDLE: u8 = 1 << 5 | 1 << 2;
 
+/// `ROWS` and `COLUMNS`: read them from the other end. The mode has the bit set
+/// for the columns, which is the right way round.
+const REVERSED: u8 = 1 << 1;
+const ROWS_BINNED: u8 = 0x41;
+const COLUMNS_BINNED: u8 = 0x01;
+
 /// The mode, register by register.
 const RAW8_800X640: [(u16, u8); 90] = [
     (0x3034, 0x18),
@@ -41,8 +49,8 @@ const RAW8_800X640: [(u16, u8); 90] = [
     (0x3036, 0x80),
     (0x303C, 0x11),
     (0x3106, 0xF5),
-    (0x3821, 0x03),
-    (0x3820, 0x41),
+    (COLUMNS, COLUMNS_BINNED | REVERSED),
+    (ROWS, ROWS_BINNED),
     (0x3827, 0xEC),
     (0x370C, 0x0F),
     (0x3612, 0x59),
@@ -166,6 +174,18 @@ impl<B: I2c> Ov5647<B> {
         Ok(())
     }
 
+    /// Turn the pictures by 180 degrees, for a camera that hangs upside down.
+    /// Call it after [`set_up`](Self::set_up), which ends it, and before
+    /// [`stream`](Self::stream). Their Bayer order is then GRBG instead of GBRG.
+    ///
+    /// # Errors
+    ///
+    /// When it does not answer.
+    pub fn turn(&mut self) -> Result<(), B::Error> {
+        self.write(COLUMNS, COLUMNS_BINNED)?;
+        self.write(ROWS, ROWS_BINNED | REVERSED)
+    }
+
     /// Start or stop the pictures.
     ///
     /// # Errors
@@ -267,6 +287,16 @@ mod tests {
             camera.0.0[camera.0.0.len() - 2..],
             [(0x4800, 0x24), (0x0100, 1)]
         );
+    }
+
+    #[test]
+    fn turning_reverses_rows_and_columns_and_keeps_the_binning() {
+        let mut camera = Ov5647::new(Sensor::default());
+        camera.turn().unwrap();
+        for (register, turned) in camera.0.0 {
+            let (_, before) = RAW8_800X640.iter().find(|(r, _)| *r == register).unwrap();
+            assert_eq!(before ^ turned, REVERSED);
+        }
     }
 
     #[test]
