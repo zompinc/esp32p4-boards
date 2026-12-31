@@ -9,7 +9,7 @@ esp-hal drives the chip. This crate says what each board wires where: its consol
 
 Both carry an ESP32-P4 of revision v3.x, the revision esp-hal supports.
 
-The `usb-host` feature hands the high-speed OTG controller to [usb-drivers](https://github.com/zompinc/usb-drivers)' `usb_host::dwc2` as a USB host: its registers, the memory it walks with the cache handled, and a clock. The `ethernet` feature starts the ESP32-P4-NANO's Ethernet on esp-hal's driver, and `network` puts embassy's IP stack on it. The `update` feature installs a signed program beside the one that runs, with a way back when it does not work, and `update-server` takes such updates from the network.
+The `usb-host` feature hands the high-speed OTG controller to [usb-drivers](https://github.com/zompinc/usb-drivers)' `usb_host::dwc2` as a USB host: its registers, the memory it walks with the cache handled, and a clock. The `ethernet` feature starts the ESP32-P4-NANO's Ethernet on esp-hal's driver, and `network` puts embassy's IP stack on it. The `update` feature installs a signed program beside the one that runs, with a way back when it does not work, and `update-server` takes such updates from the network. The `csi` feature receives a ribbon camera's pictures over MIPI-CSI, raw or in colour as the JPEG encoder takes them, and `ov5647` sets up that camera sensor.
 
 ## Building
 

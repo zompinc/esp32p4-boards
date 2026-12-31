@@ -14,6 +14,12 @@
 //!
 //! esp-hal's `Psram::new` also sets that supply: start the PSRAM first, or no
 //! picture comes.
+//!
+//! The DMA controller goes on for as long as the sensor sends lines, and only
+//! [`Csi::poll`] stops it. So a buffer is twice as long as a picture, and a
+//! program that lets more than a picture's time go by between two calls,
+//! while a sensor sends a picture without an end, panics at the next one:
+//! memory that is not the buffer's may have changed.
 
 use crate::{
     csi_gamma::{self, CURVE},

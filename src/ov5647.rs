@@ -3,6 +3,9 @@
 //!
 //! It names no board, so that it can move to a crate of its own.
 //!
+//! A sensor that holds its control bus stops whatever else is on that bus,
+//! which on some boards is the header's.
+//!
 //! The settings are those of Espressif's `esp_cam_sensor`
 //! (`sensors/ov5647`, commit on master in December 2026, Copyright 2024-2025
 //! Espressif Systems (Shanghai) CO LTD, Apache-2.0), changed in form and in
