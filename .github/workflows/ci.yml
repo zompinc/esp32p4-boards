@@ -64,6 +64,8 @@ jobs:
           cargo clippy --release -p esp32p4-boards --lib --features network -- -D warnings
           cargo clippy --release -p esp32p4-boards --lib --features update -- -D warnings
           cargo clippy --release -p esp32p4-boards --lib --features update-server -- -D warnings
+          cargo clippy --release -p esp32p4-boards --lib --features csi -- -D warnings
+          cargo clippy --release -p esp32p4-boards --lib --features ov5647 -- -D warnings
           cargo clippy --release -p esp32p4-boards-firmware --features nano --lib --bins -- -D warnings
           cargo clippy --release -p esp32p4-boards-firmware --features wt99p4c5-s1 --lib --bins -- -D warnings
           cargo clippy --release -p esp32p4-boards-firmware --features nano,psram-pool --bins -- -D warnings
@@ -77,7 +79,7 @@ jobs:
       - name: Docs
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --no-deps -p esp32p4-boards --features usb-host,update-server
+        run: cargo doc --no-deps -p esp32p4-boards --features usb-host,update-server,csi,ov5647
 
       - name: Build programs
         run: |

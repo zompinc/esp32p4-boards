@@ -63,6 +63,10 @@ name = "climate-probe"
 required-features = ["nano"]
 
 [[bin]]
+name = "csi-probe"
+required-features = ["nano"]
+
+[[bin]]
 name = "room-page"
 required-features = ["nano"]
 
@@ -72,6 +76,8 @@ workspace = true
 [features]
 # Which board a program is built for. Pick exactly one.
 nano = [
+  "esp32p4-boards/csi",
+  "esp32p4-boards/ov5647",
   "esp32p4-boards/update-server",
   "dep:embassy-net",
   "dep:embassy-executor",

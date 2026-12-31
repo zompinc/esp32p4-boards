@@ -14,11 +14,19 @@
 
 #[cfg(any(test, feature = "usb-host"))]
 mod cache_lines;
+#[cfg(feature = "csi")]
+pub mod csi;
+#[cfg(any(test, feature = "csi"))]
+mod csi_gamma;
+#[cfg(any(test, feature = "csi"))]
+mod csi_speed;
 #[cfg(any(test, feature = "usb-host"))]
 pub mod exposure;
 pub mod nano;
 #[cfg(feature = "network")]
 pub mod network;
+#[cfg(any(test, feature = "ov5647"))]
+pub mod ov5647;
 #[cfg(feature = "network")]
 pub mod random;
 #[cfg(feature = "update-core")]
