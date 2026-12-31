@@ -235,7 +235,8 @@ impl Csi {
     ///
     /// It writes to the chip's shared reset register: nothing else may start
     /// or reset a peripheral at that moment, also not from the other core.
-    /// esp-hal's `Jpeg` is one that does, when it is created or dropped.
+    /// esp-hal's `Jpeg` is one that does, when it is created or dropped, and
+    /// after a picture it could not encode.
     ///
     /// # Panics
     ///
@@ -369,7 +370,8 @@ impl Csi {
 
     /// The picture [`begin`](Self::begin) asked for, once it is there;
     /// `None` until then, for at most `patience`. At its end this waits for
-    /// the DMA to stop, up to 50 ms, usually none.
+    /// the DMA to stop, up to 50 ms, usually none. Called so late that the
+    /// camera has begun the picture after, it can take a whole one for broken.
     ///
     /// # Errors
     ///
@@ -613,23 +615,39 @@ fn start_host(on: &Registers, lane_mbps: u16) {
     }
 }
 
-/// The receiver's `INT_ST_MAIN`, cleared: its bits stay until each group's
-/// own register is read.
+/// The receiver's `INT_ST_MAIN`, cleared: a bit stays until its group's own
+/// register is read. Only those that are set are: another may come meanwhile.
 fn take_host_errors(on: &Registers) -> u32 {
     let host = on.host;
-    let errors = host.int_st_main().read().bits();
-    if errors != 0 {
+    let errors = host.int_st_main().read();
+    if errors.st_status_int_phy_fatal().bit() {
         host.int_st_phy_fatal().read();
+    }
+    if errors.st_status_int_pkt_fatal().bit() {
         host.int_st_pkt_fatal().read();
+    }
+    if errors.st_status_int_bndry_frame_fatal().bit() {
         host.int_st_bndry_frame_fatal().read();
+    }
+    if errors.st_status_int_seq_frame_fatal().bit() {
         host.int_st_seq_frame_fatal().read();
+    }
+    if errors.st_status_int_crc_frame_fatal().bit() {
         host.int_st_crc_frame_fatal().read();
+    }
+    if errors.st_status_int_pld_crc_fatal().bit() {
         host.int_st_pld_crc_fatal().read();
+    }
+    if errors.st_status_int_data_id().bit() {
         host.int_st_data_id().read();
+    }
+    if errors.st_status_int_ecc_corrected().bit() {
         host.int_st_ecc_corrected().read();
+    }
+    if errors.st_status_int_phy().bit() {
         host.int_st_phy().read();
     }
-    errors
+    errors.bits()
 }
 
 /// The image processor, which every picture goes through, also when it
