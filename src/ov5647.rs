@@ -207,8 +207,9 @@ impl<B: I2c> Ov5647<B> {
     /// Show `view`, turned by 180 degrees if `turned`, for a camera that hangs
     /// upside down. Their Bayer order is GRBG then, and otherwise GBRG.
     ///
-    /// Call it while it does not [`stream`](Self::stream): a picture under way
-    /// would not be whole. [`set_up`](Self::set_up) shows all, not turned.
+    /// It may [`stream`](Self::stream) meanwhile, but the picture under way may
+    /// then not be whole. Do not stop it for this: the receiver took nothing
+    /// more from one that was started again. [`set_up`](Self::set_up) shows all, not turned.
     ///
     /// # Errors
     ///
@@ -271,6 +272,19 @@ impl<B: I2c> Ov5647<B> {
     /// When it does not answer.
     pub fn test_pattern(&mut self, on: bool) -> Result<(), B::Error> {
         self.write(TEST_PATTERN, u8::from(on) << 7)
+    }
+
+    /// Have it amplify at most `sixteenths` / 16 times, up to 1023, once its
+    /// exposure is as long as it gets: more is brighter in the dark, with more
+    /// noise. [`set_up`](Self::set_up) sets 15.5 times.
+    ///
+    /// # Errors
+    ///
+    /// When it does not answer.
+    pub fn limit_gain(&mut self, sixteenths: u16) -> Result<(), B::Error> {
+        let [high, low] = sixteenths.min(1023).to_be_bytes();
+        self.write(0x3A18, high)?;
+        self.write(0x3A19, low)
     }
 
     fn read(&mut self, register: u16) -> Result<u8, B::Error> {
