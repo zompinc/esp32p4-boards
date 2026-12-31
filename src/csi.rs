@@ -221,10 +221,10 @@ impl Csi {
     /// lanes must idle by now, and the pictures not have started: it takes
     /// nothing from a sensor that changes their size, or stops, without this.
     /// It also gets the image processor out of the errors that it stays in.
+    /// Whether it did: not while a picture is under way.
     ///
     /// It writes to the chip's shared reset register: nothing else may start
     /// or reset a peripheral at that moment, also not from the other core.
-    /// Whether it did: not while a picture is under way.
     ///
     /// # Panics
     ///
