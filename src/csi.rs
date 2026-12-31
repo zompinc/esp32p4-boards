@@ -94,27 +94,23 @@ pub struct Fault {
 /// end until [`Csi::poll`] sees that.
 #[derive(Debug)]
 pub struct Buffer {
-    picture: &'static mut [u8],
-    /// Nobody reads it.
-    _spare: &'static mut [u8],
+    memory: &'static mut [u8],
+    /// The last picture's bytes. Nobody reads the rest.
+    len: usize,
 }
 
 impl Buffer {
-    /// The first half of `memory` for pictures; it is as long as two, and
-    /// aligned to 128 bytes.
+    /// The `memory` for pictures of up to half its length. It is aligned to
+    /// 128 bytes.
     #[must_use]
-    pub fn new(memory: &'static mut [u8]) -> Self {
-        let (picture, spare) = memory.split_at_mut(memory.len() / 2);
-        Self {
-            picture,
-            _spare: spare,
-        }
+    pub const fn new(memory: &'static mut [u8]) -> Self {
+        Self { memory, len: 0 }
     }
 
     /// The last picture written to it.
     #[must_use]
     pub fn picture(&self) -> &[u8] {
-        self.picture
+        self.memory.get(..self.len).unwrap_or_default()
     }
 }
 
@@ -134,6 +130,7 @@ pub enum Error {
 /// The receiver.
 pub struct Csi {
     _channel: VDMA_CH0<'static>,
+    pixels: Pixels,
     bytes: usize,
     /// Those, in the DMA's 64-bit words.
     words: u32,
@@ -144,6 +141,7 @@ pub struct Csi {
 
 struct UnderWay {
     picture: DmaAlignedMut<'static, [u8]>,
+    /// The buffer's memory behind it.
     spare: &'static mut [u8],
     since: Instant,
 }
@@ -194,15 +192,7 @@ impl Csi {
         (width, height): (u16, u16),
         pixels: Pixels,
     ) -> Self {
-        assert!(
-            width.is_multiple_of(8) && height.is_multiple_of(2),
-            "{width} by {height} pixels"
-        );
-        let area = u32::from(width) * u32::from(height);
-        let bytes = match pixels {
-            Pixels::Raw => area,
-            Pixels::Yuv420(_) => area / 2 * 3,
-        };
+        let bytes = bytes((width, height), pixels);
         let on = registers();
         power_lanes();
         start_clocks(&on);
@@ -212,6 +202,7 @@ impl Csi {
         start_dma(&on);
         Self {
             _channel: channel,
+            pixels,
             bytes: bytes as usize,
             words: bytes / 8,
             under_way: None,
@@ -219,11 +210,49 @@ impl Csi {
         }
     }
 
+    /// Take the next pictures to have this size, as a sensor that changes it
+    /// needs. Whether it does: not while a picture is under way.
+    ///
+    /// # Panics
+    ///
+    /// As [`new`](Self::new).
+    pub fn set_size(&mut self, (width, height): (u16, u16)) -> bool {
+        let bytes = bytes((width, height), self.pixels);
+        if self.under_way.is_some() || self.stuck {
+            return false;
+        }
+        let on = registers();
+        start_bridge(&on, width, height);
+        let coloured = on.isp.cntl().read().color_en().bit_is_set();
+        start_isp(&on, width, height, self.pixels);
+        on.isp.cntl().modify(|_, w| w.color_en().bit(coloured));
+        (self.bytes, self.words) = (bytes as usize, bytes / 8);
+        true
+    }
+
+    /// Make the colours of coloured pictures stronger or weaker from the next
+    /// one: 128 leaves them, 0 is grey, 255 nearly twice as strong.
+    #[expect(unsafe_code, reason = "registers without a driver")]
+    pub fn set_saturation(&mut self, saturation: u8) {
+        if self.pixels == Pixels::Raw {
+            return;
+        }
+        let isp = registers().isp;
+        // SAFETY: the field takes each value.
+        isp.color_ctrl()
+            .modify(|_, w| unsafe { w.color_saturation().bits(saturation) });
+        isp.cntl().modify(|_, w| w.color_en().set_bit());
+    }
+
     /// Take the next pictures to have their colours in this order, as a sensor
     /// that turns them needs. One under way may have wrong colours. Raw
     /// pictures stay as they are.
     #[expect(unsafe_code, reason = "registers without a driver")]
     pub fn set_bayer(&mut self, order: Bayer) {
+        let Pixels::Yuv420(before) = &mut self.pixels else {
+            return;
+        };
+        *before = order;
         // SAFETY: the field takes each order.
         registers()
             .isp
@@ -237,19 +266,16 @@ impl Csi {
     ///
     /// # Errors
     ///
-    /// The buffer, when it does not fit, one is under way already, or the
+    /// The buffer, when it is too short, one is under way already, or the
     /// receiver is stuck.
     #[expect(unsafe_code, reason = "registers without a driver")]
     pub fn begin(&mut self, buffer: Buffer) -> Result<(), Error> {
-        let aligned = buffer.picture.as_ptr().addr().is_multiple_of(128);
-        if buffer.picture.len() != self.bytes || !aligned || self.under_way.is_some() || self.stuck
-        {
+        let aligned = buffer.memory.as_ptr().addr().is_multiple_of(128);
+        let room = buffer.memory.len() / 2 >= self.bytes;
+        if !room || !aligned || self.under_way.is_some() || self.stuck {
             return Err(Error::Buffer(buffer));
         }
-        let Buffer {
-            picture,
-            _spare: spare,
-        } = buffer;
+        let (picture, spare) = buffer.memory.split_at_mut(self.bytes);
         let place = u32::try_from(picture.as_ptr().addr()).unwrap_or(u32::MAX);
         let Ok(mut picture) = DmaAlignedMut::new(picture) else {
             // Aligned as it is, it can only be memory the DMA cannot reach.
@@ -279,7 +305,7 @@ impl Csi {
         // `place`, the buffer's, which is held in `under_way` until the
         // channel has stopped. A camera that sends more lines than it should
         // has them written behind that, as the bridge ends the block and not
-        // its length: to the spare half, held as well, until `poll` stops it.
+        // its length: to what is behind it, held as well, until `poll` stops it.
         // `poll` panics when that was not enough.
         unsafe {
             channel.sar0().write(|w| w.ch1_sar0().bits(FIFO));
@@ -350,27 +376,48 @@ impl Csi {
         }
         let stopped = stop(&on);
         fault.bytes = written();
+        let UnderWay { picture, spare, .. } = self.under_way.take()?;
         assert!(
-            fault.bytes <= 2 * self.bytes,
+            fault.bytes <= self.bytes + spare.len(),
             "a picture went past its memory: {fault:?}"
         );
-        let UnderWay { picture, spare, .. } = self.under_way.take()?;
         if !stopped {
             self.stuck = true;
             // The DMA may still write to the buffer, so nobody gets it back.
             return Some(Err(Error::Stuck(fault)));
         }
         picture.invalidate();
-        let buffer = Buffer {
-            picture: picture.into_inner(),
-            _spare: spare,
-        };
+        let buffer = join(picture.into_inner(), spare);
         Some(if failed || fault.bytes != self.bytes {
             Err(Error::Picture(fault, buffer))
         } else {
             Ok(buffer)
         })
     }
+}
+
+/// The bytes of such a picture.
+fn bytes((width, height): (u16, u16), pixels: Pixels) -> u32 {
+    assert!(
+        width.is_multiple_of(8) && height.is_multiple_of(2),
+        "{width} by {height} pixels"
+    );
+    let area = u32::from(width) * u32::from(height);
+    match pixels {
+        Pixels::Raw => area,
+        Pixels::Yuv420(_) => area / 2 * 3,
+    }
+}
+
+/// The buffer that [`Csi::begin`] split into these.
+#[expect(unsafe_code, reason = "no safe way to undo a split")]
+fn join(picture: &'static mut [u8], spare: &'static mut [u8]) -> Buffer {
+    let len = picture.len();
+    assert!(core::ptr::eq(picture.as_ptr_range().end, spare.as_ptr()));
+    // SAFETY: both were one slice, one behind the other, and are given up.
+    let memory =
+        unsafe { core::slice::from_raw_parts_mut(picture.as_mut_ptr(), len + spare.len()) };
+    Buffer { memory, len }
 }
 
 /// The D-PHYs' own supply: the chip's third LDO, at 2.5 V.

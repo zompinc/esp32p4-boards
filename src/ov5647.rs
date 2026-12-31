@@ -6,9 +6,9 @@
 //! The settings are those of Espressif's `esp_cam_sensor`
 //! (`sensors/ov5647`, commit on master in December 2026, Copyright 2024-2025
 //! Espressif Systems (Shanghai) CO LTD, Apache-2.0), changed in form and in
-//! what the picture covers: theirs is the middle of the view, 800 by 640,
-//! and this is nearly all of it, with the window and steps that Linux's
-//! driver uses for its 640 by 480.
+//! what the picture covers: theirs is the middle of the view, 800 by 640.
+//! These have the steps of Linux's driver for other sizes ([`View`],
+//! [`Size`]).
 
 use embedded_hal::{delay::DelayNs, i2c::I2c};
 
@@ -17,12 +17,26 @@ pub const ADDRESS: u8 = 0x36;
 /// What [`Ov5647::id`] reads from this sensor.
 pub const ID: u16 = 0x5647;
 
-/// A picture's width and height, in the one mode so far: 8-bit raw Bayer,
-/// nearly all of the sensor's view, at about 36 pictures a second. Of its
-/// pixels it takes one in four each way, some of them binned.
-pub const WIDTH: u16 = 640;
-/// The height.
-pub const HEIGHT: u16 = 480;
+/// A picture's size: 8-bit raw Bayer, about 35 of them a second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    /// 640 by 480.
+    Small,
+    /// 1280 by 960.
+    Large,
+}
+
+impl Size {
+    /// Its width and height.
+    #[must_use]
+    pub const fn pixels(self) -> (u16, u16) {
+        match self {
+            Self::Small => (640, 480),
+            Self::Large => (1280, 960),
+        }
+    }
+}
+
 /// What each of its two lanes carries, in Mbit/s.
 pub const LANE_MBPS: u16 = 400;
 
@@ -43,34 +57,80 @@ const LANES_IDLE: u8 = 1 << 5 | 1 << 2;
 /// `ROWS` and `COLUMNS`: read them from the other end. The mode has the bit set
 /// for the columns, which is the right way round.
 const REVERSED: u8 = 1 << 1;
+/// They are binned two by two.
 const ROWS_BINNED: u8 = 0x41;
 const COLUMNS_BINNED: u8 = 0x01;
 
-/// How much of the sensor's view a picture shows. Its size stays.
+/// How much of the sensor's view a picture shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
-    /// Nearly all of it: one pixel in four each way, some of them binned.
+    /// Nearly all of it.
     Whole,
-    /// The middle half each way, twice as large: binned two by two.
+    /// The middle half each way, twice as large.
     Middle,
+}
+
+/// How the sensor makes one pixel of several.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// It does not.
+    One,
+    /// Binned two by two.
+    Two,
+    /// One in four each way, some of them binned.
+    Four,
+}
+
+impl Step {
+    const fn of(view: View, size: Size) -> Self {
+        match (view, size) {
+            (View::Whole, Size::Small) => Self::Four,
+            (View::Whole, Size::Large) | (View::Middle, Size::Small) => Self::Two,
+            (View::Middle, Size::Large) => Self::One,
+        }
+    }
 }
 
 /// The registers that say what of the sensor is read: the first and last
 /// column and row, how far it steps, and where in that the picture begins.
 /// The first ones are multiples of four and the beginnings even, so that all
 /// have the same Bayer order.
-const fn window(view: View) -> [(u16, u8); 14] {
+const fn window(view: View, size: Size) -> [(u16, u8); 23] {
     const fn high(value: u16) -> u8 {
         value.to_be_bytes()[0]
     }
     const fn low(value: u16) -> u8 {
         value.to_be_bytes()[1]
     }
-    let (from, to, step, at) = match view {
-        View::Whole => ((16, 0), (2607, 1951), 0x35, (4, 0)),
-        View::Middle => ((640, 480), (1951, 1455), 0x31, (8, 4)),
+    let step = Step::of(view, size);
+    let (from, to, at) = match (view, step) {
+        (View::Whole, Step::Four) => ((16, 0), (2607, 1951), (4, 0)),
+        (View::Whole, _) => ((16, 0), (2607, 1951), (8, 8)),
+        (View::Middle, Step::One) => ((640, 480), (1935, 1455), (8, 8)),
+        (View::Middle, _) => ((640, 480), (1951, 1455), (8, 4)),
+    };
+    let (width, height) = size.pixels();
+    // The analog side's, as the drivers have them with and without binning.
+    let (odd_even, analog) = match step {
+        Step::One => (0x11, (0x5B, 0x04, 0x12)),
+        Step::Two => (0x31, (0x59, 0x00, 0x52)),
+        Step::Four => (0x35, (0x59, 0x00, 0x52)),
+    };
+    // A picture's lines with the pause after it.
+    let lines = match size {
+        Size::Small => 984,
+        Size::Large => 1008,
     };
     [
+        (0x3612, analog.0),
+        (0x3618, analog.1),
+        (0x3709, analog.2),
+        (0x3808, high(width)),
+        (0x3809, low(width)),
+        (0x380A, high(height)),
+        (0x380B, low(height)),
+        (0x380E, high(lines)),
+        (0x380F, low(lines)),
         (0x3800, high(from.0)),
         (0x3801, low(from.0)),
         (0x3802, high(from.1)),
@@ -83,13 +143,13 @@ const fn window(view: View) -> [(u16, u8); 14] {
         (0x3811, at.0),
         (0x3812, 0),
         (0x3813, at.1),
-        (0x3814, step),
-        (0x3815, step),
+        (0x3814, odd_even),
+        (0x3815, odd_even),
     ]
 }
 
-/// The mode, register by register, but for its [`window`].
-const RAW8_640X480: [(u16, u8); 74] = [
+/// The mode, register by register, but for its [`window`] and size.
+const RAW8: [(u16, u8); 65] = [
     (0x3034, 0x18),
     (0x3035, 0x41),
     (0x3036, 0x80),
@@ -97,8 +157,6 @@ const RAW8_640X480: [(u16, u8); 74] = [
     (0x3106, 0xF5),
     (0x3827, 0xEC),
     (0x370C, 0x0F),
-    (0x3612, 0x59),
-    (0x3618, 0x00),
     (0x5000, 0xFF),
     (0x583E, 0xF0),
     (0x583F, 0x20),
@@ -120,14 +178,7 @@ const RAW8_640X480: [(u16, u8); 74] = [
     (0x3B07, 0x0C),
     (0x380C, 0x07),
     (0x380D, 0x68),
-    (0x380E, 0x03),
-    (0x380F, 0xD8),
     (0x3708, 0x64),
-    (0x3709, 0x52),
-    (0x3808, 0x02),
-    (0x3809, 0x80),
-    (0x380A, 0x01),
-    (0x380B, 0xE0),
     (0x3630, 0x2E),
     (0x3632, 0xE2),
     (0x3633, 0x23),
@@ -198,29 +249,35 @@ impl<B: I2c> Ov5647<B> {
         self.write(RESET, 1)?;
         delay.delay_ms(10);
         self.write(LANES, LANES_OFF)?;
-        for (register, value) in RAW8_640X480 {
+        for (register, value) in RAW8 {
             self.write(register, value)?;
         }
-        self.show(View::Whole, false)
+        self.show(View::Whole, Size::Small, false)
     }
 
-    /// Show `view`, turned by 180 degrees if `turned`, for a camera that hangs
+    /// Show `view` in this size, turned by 180 degrees if `turned`, for a camera that hangs
     /// upside down. Their Bayer order is GRBG then, and otherwise GBRG.
     ///
     /// It may [`stream`](Self::stream) meanwhile, but the picture under way may
     /// then not be whole. Do not stop it for this: the receiver took nothing
-    /// more from one that was started again. [`set_up`](Self::set_up) shows all, not turned.
+    /// more from one that was started again. [`set_up`](Self::set_up) shows
+    /// all, small and not turned.
     ///
     /// # Errors
     ///
     /// When it does not answer.
-    pub fn show(&mut self, view: View, turned: bool) -> Result<(), B::Error> {
-        for (register, value) in window(view) {
+    pub fn show(&mut self, view: View, size: Size, turned: bool) -> Result<(), B::Error> {
+        for (register, value) in window(view, size) {
             self.write(register, value)?;
         }
         let (columns, rows) = if turned { (0, REVERSED) } else { (REVERSED, 0) };
-        self.write(COLUMNS, COLUMNS_BINNED | columns)?;
-        self.write(ROWS, ROWS_BINNED | rows)
+        let (columns, rows) = if Step::of(view, size) == Step::One {
+            (columns, rows)
+        } else {
+            (columns | COLUMNS_BINNED, rows | ROWS_BINNED)
+        };
+        self.write(COLUMNS, columns)?;
+        self.write(ROWS, rows)
     }
 
     /// Have it aim for a mean of `mean` of 255 in the raw picture, as far as
@@ -375,24 +432,36 @@ mod tests {
         camera.set_up(&mut NoDelay).unwrap();
         let before = (last(&camera, ROWS), last(&camera, COLUMNS));
         assert_eq!(before, (0x41, 0x03));
-        camera.show(View::Whole, true).unwrap();
+        camera.show(View::Whole, Size::Small, true).unwrap();
         assert_eq!((last(&camera, ROWS), last(&camera, COLUMNS)), (0x43, 0x01));
-        camera.show(View::Whole, false).unwrap();
+        camera.show(View::Whole, Size::Small, false).unwrap();
         assert_eq!((last(&camera, ROWS), last(&camera, COLUMNS)), before);
+        // Every pixel for itself.
+        camera.show(View::Middle, Size::Large, true).unwrap();
+        assert_eq!((last(&camera, ROWS), last(&camera, COLUMNS)), (0x02, 0x00));
     }
 
     #[test]
     fn a_picture_fits_in_the_middle_of_its_window() {
-        for (view, step) in [(View::Whole, 4), (View::Middle, 2)] {
+        for (view, size, step) in [
+            (View::Whole, Size::Small, 4),
+            (View::Whole, Size::Large, 2),
+            (View::Middle, Size::Small, 2),
+            (View::Middle, Size::Large, 1),
+        ] {
             let mut camera = Ov5647::new(Sensor::default());
-            camera.show(view, false).unwrap();
+            camera.show(view, size, false).unwrap();
             let of = |r| u16::from_be_bytes([last(&camera, r), last(&camera, r + 1)]);
             let odd = u16::from(last(&camera, 0x3814) >> 4);
             let even = u16::from(last(&camera, 0x3814) & 0xF);
             assert_eq!((odd + even) / 2, step);
+            let (width, height) = size.pixels();
+            assert_eq!((of(0x3808), of(0x380A)), (width, height));
+            // The rows it reads, and some.
+            assert!(of(0x380E) >= (of(0x3806) + 1 - of(0x3802)) / step + 8);
             for (from, to, at, size, all) in [
-                (0x3800, 0x3804, 0x3810, WIDTH, 2624),
-                (0x3802, 0x3806, 0x3812, HEIGHT, 1956),
+                (0x3800, 0x3804, 0x3810, width, 2624),
+                (0x3802, 0x3806, 0x3812, height, 1956),
             ] {
                 assert!(of(to) < all);
                 assert!((of(to) + 1 - of(from)) / step >= of(at) + size);
@@ -410,18 +479,5 @@ mod tests {
             assert!(last(&camera, 0x3A10) <= last(&camera, 0x3A0F));
             assert!(last(&camera, 0x3A1F) <= last(&camera, 0x3A11));
         }
-    }
-
-    #[test]
-    fn the_mode_is_the_size_it_says() {
-        let of = |register| {
-            RAW8_640X480
-                .iter()
-                .rfind(|(r, _)| *r == register)
-                .unwrap()
-                .1
-        };
-        assert_eq!(u16::from_be_bytes([of(0x3808), of(0x3809)]), WIDTH);
-        assert_eq!(u16::from_be_bytes([of(0x380A), of(0x380B)]), HEIGHT);
     }
 }
