@@ -31,9 +31,10 @@ const PIXELS_TO: u8 = 0x2F;
 /// The DMA channel's errors, and its end.
 const DMA_ERRORS: u32 = 0x023F_7FE0;
 const DMA_DONE: u32 = 1 << 1;
-/// The bridge's events but for the start of a picture: too few or too many
-/// lines, one cut short, and two overflows.
-const BRIDGE_ERRORS: u32 = 0x3E;
+/// The bridge's errors: too few or too many lines, a picture cut short, and
+/// two overflows. Its last event, bit 5, only says that it took the DMA's
+/// settings, as it does for each picture.
+const BRIDGE_ERRORS: u32 = 0x1F;
 /// The channel stops at the end of a picture's read, which can wait for the
 /// next picture.
 const STOP: Duration = Duration::from_millis(50);
