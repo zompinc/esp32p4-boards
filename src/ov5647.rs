@@ -46,15 +46,55 @@ const REVERSED: u8 = 1 << 1;
 const ROWS_BINNED: u8 = 0x41;
 const COLUMNS_BINNED: u8 = 0x01;
 
-/// The mode, register by register.
-const RAW8_640X480: [(u16, u8); 90] = [
+/// How much of the sensor's view a picture shows. Its size stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// Nearly all of it: one pixel in four each way, some of them binned.
+    Whole,
+    /// The middle half each way, twice as large: binned two by two.
+    Middle,
+}
+
+/// The registers that say what of the sensor is read: the first and last
+/// column and row, how far it steps, and where in that the picture begins.
+/// The first ones are multiples of four and the beginnings even, so that all
+/// have the same Bayer order.
+const fn window(view: View) -> [(u16, u8); 14] {
+    const fn high(value: u16) -> u8 {
+        value.to_be_bytes()[0]
+    }
+    const fn low(value: u16) -> u8 {
+        value.to_be_bytes()[1]
+    }
+    let (from, to, step, at) = match view {
+        View::Whole => ((16, 0), (2607, 1951), 0x35, (4, 0)),
+        View::Middle => ((640, 480), (1951, 1455), 0x31, (8, 4)),
+    };
+    [
+        (0x3800, high(from.0)),
+        (0x3801, low(from.0)),
+        (0x3802, high(from.1)),
+        (0x3803, low(from.1)),
+        (0x3804, high(to.0)),
+        (0x3805, low(to.0)),
+        (0x3806, high(to.1)),
+        (0x3807, low(to.1)),
+        (0x3810, 0),
+        (0x3811, at.0),
+        (0x3812, 0),
+        (0x3813, at.1),
+        (0x3814, step),
+        (0x3815, step),
+    ]
+}
+
+/// The mode, register by register, but for its [`window`].
+const RAW8_640X480: [(u16, u8); 74] = [
     (0x3034, 0x18),
     (0x3035, 0x41),
     (0x3036, 0x80),
     (0x303C, 0x11),
     (0x3106, 0xF5),
-    (COLUMNS, COLUMNS_BINNED | REVERSED),
-    (ROWS, ROWS_BINNED),
     (0x3827, 0xEC),
     (0x370C, 0x0F),
     (0x3612, 0x59),
@@ -82,26 +122,12 @@ const RAW8_640X480: [(u16, u8); 90] = [
     (0x380D, 0x68),
     (0x380E, 0x03),
     (0x380F, 0xD8),
-    (0x3814, 0x35),
-    (0x3815, 0x35),
     (0x3708, 0x64),
     (0x3709, 0x52),
-    (0x3800, 0x00),
-    (0x3801, 0x10),
-    (0x3802, 0x00),
-    (0x3803, 0x00),
-    (0x3804, 0x0A),
-    (0x3805, 0x2F),
-    (0x3806, 0x07),
-    (0x3807, 0x9F),
     (0x3808, 0x02),
     (0x3809, 0x80),
     (0x380A, 0x01),
     (0x380B, 0xE0),
-    (0x3810, 0x00),
-    (0x3811, 0x04),
-    (0x3812, 0x00),
-    (0x3813, 0x00),
     (0x3630, 0x2E),
     (0x3632, 0xE2),
     (0x3633, 0x23),
@@ -175,19 +201,49 @@ impl<B: I2c> Ov5647<B> {
         for (register, value) in RAW8_640X480 {
             self.write(register, value)?;
         }
-        Ok(())
+        self.show(View::Whole, false)
     }
 
-    /// Turn the pictures by 180 degrees, for a camera that hangs upside down.
-    /// Call it after [`set_up`](Self::set_up), which ends it, and before
-    /// [`stream`](Self::stream). Their Bayer order is then GRBG instead of GBRG.
+    /// Show `view`, turned by 180 degrees if `turned`, for a camera that hangs
+    /// upside down. Their Bayer order is GRBG then, and otherwise GBRG.
+    ///
+    /// Call it while it does not [`stream`](Self::stream): a picture under way
+    /// would not be whole. [`set_up`](Self::set_up) shows all, not turned.
     ///
     /// # Errors
     ///
     /// When it does not answer.
-    pub fn turn(&mut self) -> Result<(), B::Error> {
-        self.write(COLUMNS, COLUMNS_BINNED)?;
-        self.write(ROWS, ROWS_BINNED | REVERSED)
+    pub fn show(&mut self, view: View, turned: bool) -> Result<(), B::Error> {
+        for (register, value) in window(view) {
+            self.write(register, value)?;
+        }
+        let (columns, rows) = if turned { (0, REVERSED) } else { (REVERSED, 0) };
+        self.write(COLUMNS, COLUMNS_BINNED | columns)?;
+        self.write(ROWS, ROWS_BINNED | rows)
+    }
+
+    /// Have it aim for a mean of `mean` of 255 in the raw picture, as far as
+    /// its exposure and gain reach. [`set_up`](Self::set_up) sets about 84.
+    ///
+    /// # Errors
+    ///
+    /// When it does not answer.
+    pub fn aim_for(&mut self, mean: u8) -> Result<(), B::Error> {
+        // It leaves the exposure alone within 8 % of that, and goes in large
+        // steps from twice as bright or half as dark.
+        let mean = u16::from(mean);
+        let (high, low) = (mean * 27 / 25, mean * 23 / 25);
+        for (register, value) in [
+            (0x3A0F, high),
+            (0x3A10, low),
+            (0x3A1B, high),
+            (0x3A1E, low),
+            (0x3A11, high * 2),
+            (0x3A1F, low / 2),
+        ] {
+            self.write(register, u8::try_from(value).unwrap_or(u8::MAX))?;
+        }
+        Ok(())
     }
 
     /// Start or stop the pictures.
@@ -293,13 +349,52 @@ mod tests {
         );
     }
 
+    /// What the last write to `register` was.
+    fn last(camera: &Ov5647<Sensor>, register: u16) -> u8 {
+        let of = |(r, _): &&(u16, u8)| *r == register;
+        camera.0.0.iter().rfind(of).unwrap().1
+    }
+
     #[test]
     fn turning_reverses_rows_and_columns_and_keeps_the_binning() {
         let mut camera = Ov5647::new(Sensor::default());
-        camera.turn().unwrap();
-        for (register, turned) in camera.0.0 {
-            let (_, before) = RAW8_640X480.iter().find(|(r, _)| *r == register).unwrap();
-            assert_eq!(before ^ turned, REVERSED);
+        camera.set_up(&mut NoDelay).unwrap();
+        let before = (last(&camera, ROWS), last(&camera, COLUMNS));
+        assert_eq!(before, (0x41, 0x03));
+        camera.show(View::Whole, true).unwrap();
+        assert_eq!((last(&camera, ROWS), last(&camera, COLUMNS)), (0x43, 0x01));
+        camera.show(View::Whole, false).unwrap();
+        assert_eq!((last(&camera, ROWS), last(&camera, COLUMNS)), before);
+    }
+
+    #[test]
+    fn a_picture_fits_in_the_middle_of_its_window() {
+        for (view, step) in [(View::Whole, 4), (View::Middle, 2)] {
+            let mut camera = Ov5647::new(Sensor::default());
+            camera.show(view, false).unwrap();
+            let of = |r| u16::from_be_bytes([last(&camera, r), last(&camera, r + 1)]);
+            let odd = u16::from(last(&camera, 0x3814) >> 4);
+            let even = u16::from(last(&camera, 0x3814) & 0xF);
+            assert_eq!((odd + even) / 2, step);
+            for (from, to, at, size, all) in [
+                (0x3800, 0x3804, 0x3810, WIDTH, 2624),
+                (0x3802, 0x3806, 0x3812, HEIGHT, 1956),
+            ] {
+                assert!(of(to) < all);
+                assert!((of(to) + 1 - of(from)) / step >= of(at) + size);
+                // The same Bayer order for all.
+                assert!(of(from).is_multiple_of(4) && of(at).is_multiple_of(2));
+            }
+        }
+    }
+
+    #[test]
+    fn any_brightness_fits_its_registers() {
+        for mean in [0, 80, u8::MAX] {
+            let mut camera = Ov5647::new(Sensor::default());
+            camera.aim_for(mean).unwrap();
+            assert!(last(&camera, 0x3A10) <= last(&camera, 0x3A0F));
+            assert!(last(&camera, 0x3A1F) <= last(&camera, 0x3A11));
         }
     }
 
@@ -314,14 +409,5 @@ mod tests {
         };
         assert_eq!(u16::from_be_bytes([of(0x3808), of(0x3809)]), WIDTH);
         assert_eq!(u16::from_be_bytes([of(0x380A), of(0x380B)]), HEIGHT);
-        // The window it reads has room for that, one pixel in four.
-        let across = |from, to| {
-            u16::from_be_bytes([of(to), of(to + 1)]) + 1
-                - u16::from_be_bytes([of(from), of(from + 1)])
-        };
-        assert_eq!((of(0x3814), of(0x3815)), (0x35, 0x35));
-        let offset = u16::from_be_bytes([of(0x3810), of(0x3811)]);
-        assert!(across(0x3800, 0x3804) / 4 >= WIDTH + offset);
-        assert!(across(0x3802, 0x3806) / 4 >= HEIGHT);
     }
 }

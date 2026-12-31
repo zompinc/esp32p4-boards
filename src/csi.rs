@@ -219,6 +219,18 @@ impl Csi {
         }
     }
 
+    /// Take the next pictures to have their colours in this order, as a sensor
+    /// that turns them needs. One under way may have wrong colours. Raw
+    /// pictures stay as they are.
+    #[expect(unsafe_code, reason = "registers without a driver")]
+    pub fn set_bayer(&mut self, order: Bayer) {
+        // SAFETY: the field takes each order.
+        registers()
+            .isp
+            .frame_cfg()
+            .modify(|_, w| unsafe { w.bayer_mode().bits(order as u8) });
+    }
+
     /// Have the next picture written to `buffer`; [`poll`](Self::poll) gives
     /// it back. Poll at least every 20 ms: the buffer has room for a picture
     /// with too many lines only for about as long as a picture takes.
