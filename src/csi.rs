@@ -132,6 +132,8 @@ pub struct Csi {
     _channel: VDMA_CH0<'static>,
     lane_mbps: u16,
     pixels: Pixels,
+    /// If it was set.
+    saturation: Option<u8>,
     bytes: usize,
     /// Those, in the DMA's 64-bit words.
     words: u32,
@@ -194,17 +196,13 @@ impl Csi {
         pixels: Pixels,
     ) -> Self {
         let bytes = bytes((width, height), pixels);
-        let on = registers();
         power_lanes();
-        start_clocks(&on);
-        start_bridge(&on, width, height);
-        start_host(&on, lane_mbps);
-        start_isp(&on, width, height, pixels);
-        start_dma(&on);
+        start(lane_mbps, (width, height), pixels);
         Self {
             _channel: channel,
             lane_mbps,
             pixels,
+            saturation: None,
             bytes: bytes as usize,
             words: bytes / 8,
             under_way: None,
@@ -215,6 +213,7 @@ impl Csi {
     /// Start again for pictures of this size. As for [`new`](Self::new), the
     /// lanes must idle by now, and the pictures not have started: it takes
     /// nothing from a sensor that changes their size, or stops, without this.
+    /// It also gets the image processor out of the errors that it stays in.
     /// Whether it did: not while a picture is under way.
     ///
     /// # Panics
@@ -225,12 +224,10 @@ impl Csi {
         if self.under_way.is_some() || self.stuck {
             return false;
         }
-        let on = registers();
-        start_bridge(&on, width, height);
-        start_host(&on, self.lane_mbps);
-        let coloured = on.isp.cntl().read().color_en().bit_is_set();
-        start_isp(&on, width, height, self.pixels);
-        on.isp.cntl().modify(|_, w| w.color_en().bit(coloured));
+        start(self.lane_mbps, (width, height), self.pixels);
+        if let Some(saturation) = self.saturation {
+            self.set_saturation(saturation);
+        }
         (self.bytes, self.words) = (bytes as usize, bytes / 8);
         true
     }
@@ -242,6 +239,7 @@ impl Csi {
         if self.pixels == Pixels::Raw {
             return;
         }
+        self.saturation = Some(saturation);
         let isp = registers().isp;
         // All of it: what is there from the start has no contrast, which is
         // black.
@@ -409,6 +407,16 @@ impl Csi {
             Ok(buffer)
         })
     }
+}
+
+/// Reset it all, and set it up.
+fn start(lane_mbps: u16, (width, height): (u16, u16), pixels: Pixels) {
+    let on = registers();
+    start_clocks(&on);
+    start_bridge(&on, width, height);
+    start_host(&on, lane_mbps);
+    start_isp(&on, width, height, pixels);
+    start_dma(&on);
 }
 
 /// The bytes of such a picture.
