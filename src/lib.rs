@@ -17,6 +17,8 @@ mod cache_lines;
 #[cfg(feature = "csi")]
 pub mod csi;
 #[cfg(any(test, feature = "csi"))]
+mod csi_gamma;
+#[cfg(any(test, feature = "csi"))]
 mod csi_speed;
 #[cfg(any(test, feature = "usb-host"))]
 pub mod exposure;

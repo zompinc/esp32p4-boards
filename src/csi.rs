@@ -1,17 +1,21 @@
 //! The chip's MIPI-CSI receiver: pictures from a ribbon camera into memory,
-//! as raw as the sensor sends them.
+//! as raw as the sensor sends them, or in colour.
 //!
 //! For as long as esp-hal has no driver: its pull request
 //! esp-rs/esp-hal#6739 (commit 511e27e0, by alirana01, MIT OR Apache-2.0)
 //! is where the register steps come from, checked against ESP-IDF v5.5.1's
-//! `esp_cam_ctlr_csi.c`. This is the part a program needs that polls: one
-//! picture at a time, 8 bits a pixel.
+//! `esp_cam_ctlr_csi.c`. Those of the image processor (ISP) are from the
+//! latter's `isp_core.c` and `isp_ll.h`. This is the part a program needs
+//! that polls: one picture at a time, from 8 raw bits a pixel.
 //!
 //! It shares the D-PHYs' supply and the DMA controller with esp-hal's
 //! MIPI-DSI driver, which turns both off when dropped and knows nothing of
 //! this one: use one or the other.
 
-use crate::csi_speed::speed_range;
+use crate::{
+    csi_gamma::{self, CURVE},
+    csi_speed::speed_range,
+};
 use esp_hal::{
     dma::aligned::DmaAlignedMut,
     peripherals::VDMA_CH0,
@@ -35,12 +39,39 @@ const DMA_DONE: u32 = 1 << 1;
 /// two overflows. Its last event, bit 5, only says that it took the DMA's
 /// settings, as it does for each picture.
 const BRIDGE_ERRORS: u32 = 0x1F;
+/// The image processor's: a wrong kind of data or size, a full FIFO or
+/// buffer, and a brightness curve that does not add up.
+const ISP_ERRORS: u32 = 0xBF;
 /// The channel stops at the end of a picture's read, which can wait for the
 /// next picture.
 const STOP: Duration = Duration::from_millis(50);
 
-/// What went wrong with a picture, as the chip's registers say it.
+/// The colours of a raw picture's first two lines, two pixels each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bayer {
+    /// Blue and green, then green and red.
+    Bggr = 0,
+    /// Green and blue, then red and green.
+    Gbrg = 1,
+    /// Green and red, then blue and green.
+    Grbg = 2,
+    /// Red and green, then green and blue.
+    Rggb = 3,
+}
+
+/// What a picture is in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pixels {
+    /// As the sensor sends it, a byte a pixel.
+    Raw,
+    /// In colour and as bright as screens expect, three bytes for two
+    /// pixels: `Cb, Y, Y` in even lines and `Cr, Y, Y` in odd ones, BT.601
+    /// in full range. esp-hal's JPEG encoder calls it `Yuv420Packed`.
+    Yuv420(Bayer),
+}
+
+/// What went wrong with a picture, as the chip's registers say it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fault {
     /// The DMA channel's `INTSTATUS0`.
     pub dma: u32,
@@ -48,6 +79,9 @@ pub struct Fault {
     pub host: u32,
     /// The bridge's `INT_RAW`: lines, pictures and the FIFO.
     pub bridge: u32,
+    /// The errors in the image processor's `INT_RAW`. They alone do not
+    /// make a picture fail.
+    pub isp: u32,
     /// The bytes that came.
     pub bytes: usize,
 }
@@ -104,30 +138,44 @@ fn registers() -> Registers {
 
 impl Csi {
     /// Start the receiver for a camera on two lanes of `lane_mbps` Mbit/s
-    /// each, 90 to 1,500, and pictures of `width` by `height` pixels. The
-    /// lanes must idle by now, and the pictures not have started.
+    /// each, 90 to 1,500, and pictures of `width` by `height` pixels, to be
+    /// written as `pixels`. The lanes must idle by now, and the pictures not
+    /// have started.
     ///
     /// It changes clock gates that share registers with other peripherals':
     /// call it while no other core or interrupt starts a driver.
     ///
     /// # Panics
     ///
-    /// When a line is not a multiple of eight pixels: the DMA moves eight
-    /// bytes at a time.
+    /// When a line is not a multiple of eight pixels, or the lines are not
+    /// even: the DMA moves eight bytes at a time.
     #[must_use]
-    pub fn new(channel: VDMA_CH0<'static>, lane_mbps: u16, width: u16, height: u16) -> Self {
-        assert!(width.is_multiple_of(8), "a line of {width} pixels");
+    pub fn new(
+        channel: VDMA_CH0<'static>,
+        lane_mbps: u16,
+        (width, height): (u16, u16),
+        pixels: Pixels,
+    ) -> Self {
+        assert!(
+            width.is_multiple_of(8) && height.is_multiple_of(2),
+            "{width} by {height} pixels"
+        );
+        let area = u32::from(width) * u32::from(height);
+        let bytes = match pixels {
+            Pixels::Raw => area,
+            Pixels::Yuv420(_) => area / 2 * 3,
+        };
         let on = registers();
         power_lanes();
         start_clocks(&on);
         start_bridge(&on, width, height);
         start_host(&on, lane_mbps);
-        pass_through_isp(&on, width, height);
+        start_isp(&on, width, height, pixels);
         start_dma(&on);
         Self {
             _channel: channel,
-            bytes: usize::from(width) * usize::from(height),
-            words: u32::from(width) * u32::from(height) / 8,
+            bytes: bytes as usize,
+            words: bytes / 8,
             under_way: None,
             stuck: false,
         }
@@ -150,12 +198,7 @@ impl Csi {
         let Ok(mut buffer) = DmaAlignedMut::new(buffer) else {
             // Aligned as it is, it can only be memory the DMA cannot reach.
             self.stuck = true;
-            return Err(Error::Stuck(Fault {
-                dma: 0,
-                host: 0,
-                bridge: 0,
-                bytes: 0,
-            }));
+            return Err(Error::Stuck(Fault::default()));
         };
         // Nothing dirty may land on the picture later.
         buffer.writeback();
@@ -166,6 +209,7 @@ impl Csi {
         unsafe {
             channel.intclear0().write(|w| w.bits(u32::MAX));
             on.bridge.int_clr().write(|w| w.bits(0x3F));
+            on.isp.int_clr().write(|w| w.bits(u32::MAX));
         }
         // Reading it clears it.
         on.host.int_st_main().read();
@@ -222,6 +266,7 @@ impl Csi {
             // Reading it clears it: each error is seen once, here.
             host: on.host.int_st_main().read().bits(),
             bridge: on.bridge.int_raw().read().bits(),
+            isp: on.isp.int_raw().read().bits() & ISP_ERRORS,
             bytes: 0,
         };
         let failed = fault.dma & DMA_ERRORS != 0
@@ -396,30 +441,93 @@ fn start_host(on: &Registers, lane_mbps: u16) {
         .modify(|_, w| w.scramble_enable().clear_bit());
 }
 
-/// The image processor, which every picture goes through, changing nothing.
+/// The image processor, which every picture goes through, also when it
+/// changes nothing.
 #[expect(unsafe_code, reason = "registers without a driver")]
-fn pass_through_isp(on: &Registers, width: u16, height: u16) {
+fn start_isp(on: &Registers, width: u16, height: u16, pixels: Pixels) {
     let isp = on.isp;
-    // SAFETY: 0 is every stage off, and in a frame's size, what is not set.
+    // SAFETY: 0 is every stage off.
     unsafe {
         isp.cntl().write(|w| w.bits(0));
         isp.int_ena().write(|w| w.bits(0));
         isp.int_clr().write(|w| w.bits(u32::MAX));
         isp.clk_en().write(|w| w.bits(0).clk_en().set_bit());
-        isp.cntl()
-            .write(|w| w.bits(0).isp_in_src().bits(0).mipi_data_en().set_bit());
-        // Here a line is counted in 32-bit words, and both from 0.
+    }
+    // Changes count from the next picture.
+    // SAFETY: 2 is that.
+    isp.shadow_reg_ctrl()
+        .modify(|_, w| unsafe { w.shadow_update_sel().bits(2) });
+    // Its size is counted from 0. A line that only passes through is one of
+    // 32-bit words.
+    let (line, order) = match pixels {
+        Pixels::Raw => (width / 4, 0),
+        Pixels::Yuv420(bayer) => (width, bayer as u8),
+    };
+    // SAFETY: the values fit their fields; 0 is what is not set.
+    unsafe {
         isp.frame_cfg().write(|w| {
             w.bits(0)
                 .vadr_num()
                 .bits(height - 1)
                 .hadr_num()
-                .bits(width / 4 - 1)
+                .bits(line - 1)
+                .bayer_mode()
+                .bits(order)
         });
-        // Changes count from the next picture.
-        isp.shadow_reg_ctrl()
-            .modify(|_, w| w.shadow_update_sel().bits(2));
     }
+    match pixels {
+        Pixels::Raw => {
+            // SAFETY: from the lanes, 0, and every stage off.
+            unsafe {
+                isp.cntl()
+                    .write(|w| w.bits(0).isp_in_src().bits(0).mipi_data_en().set_bit());
+            }
+        }
+        Pixels::Yuv420(_) => {
+            set_curve(isp);
+            // SAFETY: 0 is BT.601 in full range.
+            unsafe { isp.yuv_format().write(|w| w.bits(0)) };
+            // SAFETY: 8-bit raw data, 0, from the lanes, 0, to 4:2:0, 3.
+            unsafe {
+                isp.cntl().write(|w| {
+                    w.bits(0).isp_data_type().bits(0).isp_in_src().bits(0);
+                    w.isp_out_type().bits(3);
+                    w.demosaic_en().set_bit().gamma_en().set_bit();
+                    w.rgb2yuv_en().set_bit();
+                    w.mipi_data_en().set_bit().isp_en().set_bit()
+                });
+            }
+        }
+    }
+}
+
+/// The brightness curve, the same for each colour.
+#[expect(unsafe_code, reason = "registers without a driver")]
+fn set_curve(isp: &esp32p4::isp::RegisterBlock) {
+    const REGISTERS: ([u32; 2], [u32; 4]) = csi_gamma::registers(&CURVE);
+    let ([x1, x2], [y1, y2, y3, y4]) = REGISTERS;
+    // SAFETY: `csi_gamma` puts the curve in the registers' form.
+    unsafe {
+        isp.gamma_rx1().write(|w| w.bits(x1));
+        isp.gamma_rx2().write(|w| w.bits(x2));
+        isp.gamma_ry1().write(|w| w.bits(y1));
+        isp.gamma_ry2().write(|w| w.bits(y2));
+        isp.gamma_ry3().write(|w| w.bits(y3));
+        isp.gamma_ry4().write(|w| w.bits(y4));
+        isp.gamma_gx1().write(|w| w.bits(x1));
+        isp.gamma_gx2().write(|w| w.bits(x2));
+        isp.gamma_gy1().write(|w| w.bits(y1));
+        isp.gamma_gy2().write(|w| w.bits(y2));
+        isp.gamma_gy3().write(|w| w.bits(y3));
+        isp.gamma_gy4().write(|w| w.bits(y4));
+        isp.gamma_bx1().write(|w| w.bits(x1));
+        isp.gamma_bx2().write(|w| w.bits(x2));
+        isp.gamma_by1().write(|w| w.bits(y1));
+        isp.gamma_by2().write(|w| w.bits(y2));
+        isp.gamma_by3().write(|w| w.bits(y3));
+        isp.gamma_by4().write(|w| w.bits(y4));
+    }
+    isp.gamma_ctrl().modify(|_, w| w.gamma_update().set_bit());
 }
 
 /// The DMA channel: from the FIFO, as fast as it asks.
