@@ -86,14 +86,43 @@ pub struct Fault {
     pub bytes: usize,
 }
 
+/// Memory for one picture, with as much again behind it: the camera says when
+/// a picture ends, not the DMA, so one with too many lines is written past its
+/// end until [`Csi::poll`] sees that.
+#[derive(Debug)]
+pub struct Buffer {
+    picture: &'static mut [u8],
+    /// Nobody reads it.
+    _spare: &'static mut [u8],
+}
+
+impl Buffer {
+    /// The first half of `memory` for pictures; it is as long as two, and
+    /// aligned to 128 bytes.
+    #[must_use]
+    pub fn new(memory: &'static mut [u8]) -> Self {
+        let (picture, spare) = memory.split_at_mut(memory.len() / 2);
+        Self {
+            picture,
+            _spare: spare,
+        }
+    }
+
+    /// The last picture written to it.
+    #[must_use]
+    pub fn picture(&self) -> &[u8] {
+        self.picture
+    }
+}
+
 /// A picture that did not come whole.
 #[derive(Debug)]
 pub enum Error {
-    /// The buffer is not the picture's size, or not aligned for the DMA:
+    /// The buffer is not for the picture's size, or not aligned for the DMA:
     /// it comes back.
-    Buffer(&'static mut [u8]),
+    Buffer(Buffer),
     /// A fault, or too long a wait. The buffer comes back.
-    Picture(Fault, &'static mut [u8]),
+    Picture(Fault, Buffer),
     /// As that, but the DMA channel did not stop: it may still write, so
     /// the buffer is lost, and the receiver takes no more.
     Stuck(Fault),
@@ -106,8 +135,14 @@ pub struct Csi {
     /// Those, in the DMA's 64-bit words.
     words: u32,
     /// The buffer the DMA writes, and since when.
-    under_way: Option<(DmaAlignedMut<'static, [u8]>, Instant)>,
+    under_way: Option<UnderWay>,
     stuck: bool,
+}
+
+struct UnderWay {
+    picture: DmaAlignedMut<'static, [u8]>,
+    spare: &'static mut [u8],
+    since: Instant,
 }
 
 /// The registers. Each is touched by nobody else while a [`Csi`] lives: the
@@ -181,27 +216,33 @@ impl Csi {
         }
     }
 
-    /// Have the next picture written to `buffer`, which is as long as a
-    /// picture and aligned to 128 bytes; [`poll`](Self::poll) gives it back.
+    /// Have the next picture written to `buffer`; [`poll`](Self::poll) gives
+    /// it back. Poll at least every 20 ms: the buffer has room for a picture
+    /// with too many lines only for about as long as a picture takes.
     ///
     /// # Errors
     ///
     /// The buffer, when it does not fit, one is under way already, or the
     /// receiver is stuck.
     #[expect(unsafe_code, reason = "registers without a driver")]
-    pub fn begin(&mut self, buffer: &'static mut [u8]) -> Result<(), Error> {
-        let aligned = buffer.as_ptr().addr().is_multiple_of(128);
-        if buffer.len() != self.bytes || !aligned || self.under_way.is_some() || self.stuck {
+    pub fn begin(&mut self, buffer: Buffer) -> Result<(), Error> {
+        let aligned = buffer.picture.as_ptr().addr().is_multiple_of(128);
+        if buffer.picture.len() != self.bytes || !aligned || self.under_way.is_some() || self.stuck
+        {
             return Err(Error::Buffer(buffer));
         }
-        let place = u32::try_from(buffer.as_ptr().addr()).unwrap_or(u32::MAX);
-        let Ok(mut buffer) = DmaAlignedMut::new(buffer) else {
+        let Buffer {
+            picture,
+            _spare: spare,
+        } = buffer;
+        let place = u32::try_from(picture.as_ptr().addr()).unwrap_or(u32::MAX);
+        let Ok(mut picture) = DmaAlignedMut::new(picture) else {
             // Aligned as it is, it can only be memory the DMA cannot reach.
             self.stuck = true;
             return Err(Error::Stuck(Fault::default()));
         };
         // Nothing dirty may land on the picture later.
-        buffer.writeback();
+        picture.writeback();
 
         let on = registers();
         let channel = on.dma.ch(0);
@@ -221,7 +262,10 @@ impl Csi {
 
         // SAFETY: the DMA reads the FIFO, and writes a picture's bytes at
         // `place`, the buffer's, which is held in `under_way` until the
-        // channel has stopped.
+        // channel has stopped. A camera that sends more lines than it should
+        // has them written behind that, as the bridge ends the block and not
+        // its length: to the spare half, held as well, until `poll` stops it.
+        // `poll` panics when that was not enough.
         unsafe {
             channel.sar0().write(|w| w.ch1_sar0().bits(FIFO));
             channel.sar1().write(|w| w.bits(0));
@@ -244,7 +288,11 @@ impl Csi {
                 w.ch1_awlen_en().set_bit().ch1_awlen().bits(16)
             });
         }
-        self.under_way = Some((buffer, Instant::now()));
+        self.under_way = Some(UnderWay {
+            picture,
+            spare,
+            since: Instant::now(),
+        });
         enable_channel(&on, true);
         on.bridge.csi_en().modify(|_, w| w.csi_brig_en().set_bit());
         Ok(())
@@ -257,8 +305,15 @@ impl Csi {
     /// # Errors
     ///
     /// When the picture is not whole.
-    pub fn poll(&mut self, patience: Duration) -> Option<Result<&'static mut [u8], Error>> {
-        let (_, since) = self.under_way.as_ref()?;
+    ///
+    /// # Panics
+    ///
+    /// When the picture was so much too long, or polled so late, that it was
+    /// written past the buffer's spare half: other memory is then not what
+    /// it was.
+    pub fn poll(&mut self, patience: Duration) -> Option<Result<Buffer, Error>> {
+        let under_way = self.under_way.as_ref()?;
+        let place = under_way.picture.as_ptr().addr();
         let on = registers();
         let channel = on.dma.ch(0);
         let mut fault = Fault {
@@ -269,24 +324,32 @@ impl Csi {
             isp: on.isp.int_raw().read().bits() & ISP_ERRORS,
             bytes: 0,
         };
+        let written = || (channel.dar0().read().bits() as usize).saturating_sub(place);
         let failed = fault.dma & DMA_ERRORS != 0
             || fault.host != 0
             || fault.bridge & BRIDGE_ERRORS != 0
-            || since.elapsed() > patience;
+            || written() > self.bytes
+            || under_way.since.elapsed() > patience;
         if !failed && fault.dma & DMA_DONE == 0 {
             return None;
         }
         let stopped = stop(&on);
-        let (buffer, _) = self.under_way.take()?;
-        let to = channel.dar0().read().bits() as usize;
-        fault.bytes = to.saturating_sub(buffer.as_ptr().addr());
+        fault.bytes = written();
+        assert!(
+            fault.bytes <= 2 * self.bytes,
+            "a picture went past its memory: {fault:?}"
+        );
+        let UnderWay { picture, spare, .. } = self.under_way.take()?;
         if !stopped {
             self.stuck = true;
             // The DMA may still write to the buffer, so nobody gets it back.
             return Some(Err(Error::Stuck(fault)));
         }
-        buffer.invalidate();
-        let buffer = buffer.into_inner();
+        picture.invalidate();
+        let buffer = Buffer {
+            picture: picture.into_inner(),
+            _spare: spare,
+        };
         Some(if failed || fault.bytes != self.bytes {
             Err(Error::Picture(fault, buffer))
         } else {
@@ -383,9 +446,11 @@ fn start_bridge(on: &Registers, width: u16, height: u16) {
                 .data_type_max()
                 .bits(PIXELS_TO)
         });
-        bridge
-            .frame_cfg()
-            .modify(|_, w| w.vadr_num().bits(height).hadr_num().bits(width));
+        bridge.frame_cfg().modify(|_, w| {
+            w.vadr_num().bits(height).hadr_num().bits(width);
+            // Too many or too few lines are an error.
+            w.vadr_num_check().set_bit()
+        });
         bridge.dma_req_cfg().modify(|_, w| {
             w.dma_burst_len().bits(BURST_WORDS);
             w.dma_cfg_upd_by_blk().clear_bit();
@@ -581,7 +646,8 @@ fn enable_channel(on: &Registers, enable: bool) {
 /// last reads. Whether the channel stopped.
 #[expect(unsafe_code, reason = "registers without a driver")]
 fn stop(on: &Registers) -> bool {
-    let running = || on.dma.chen0().read().bits() & 1 != 0;
+    // Until an abort is over, its bit stays set too.
+    let running = || (on.dma.chen0().read().bits() | on.dma.chen1().read().bits()) & 1 != 0;
     let wait = |time: Duration| {
         let since = Instant::now();
         while running() && since.elapsed() < time {}
