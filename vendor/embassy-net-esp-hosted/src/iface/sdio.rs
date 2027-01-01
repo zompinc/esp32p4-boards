@@ -17,7 +17,7 @@
 use ::sdio::sdio::SdioCard;
 use ::sdio::{MmcBus, MmcError};
 use aligned::{A4, Aligned};
-use embassy_time::{Delay, Timer};
+use embassy_time::{Delay, Duration, Instant, Timer};
 
 use crate::{Interface, PayloadHeader};
 
@@ -35,6 +35,11 @@ const REG_INT_CLR: u32 = 0x0D4;
 const REG_HOST_TO_SLAVE_INTR: u32 = 0x08C; // scratch register 7
 
 const NEW_PACKET_INT: u32 = 1 << 23;
+/// The co-processor's queue to the radio is nearly full, and has room again.
+const START_THROTTLE_INT: u32 = 1 << 7;
+const STOP_THROTTLE_INT: u32 = 1 << 6;
+/// The longest pause, should its end be missed.
+const MAX_PAUSE: Duration = Duration::from_millis(100);
 
 /// CMD53 data window end; data is transferred to/from `ESP_DATA_END_ADDR - len`.
 const ESP_DATA_END_ADDR: u32 = 0x1F800;
@@ -72,6 +77,8 @@ pub struct SdioInterface<B: MmcBus> {
     stream_end: usize,
     /// The last read left bytes on the co-processor.
     more_pending: bool,
+    /// The co-processor asked for no network data until then.
+    paused_until: Option<Instant>,
 }
 
 impl<B: MmcBus> SdioInterface<B> {
@@ -90,6 +97,7 @@ impl<B: MmcBus> SdioInterface<B> {
             stream_start: 0,
             stream_end: 0,
             more_pending: false,
+            paused_until: None,
         }
     }
 
@@ -136,6 +144,7 @@ impl<B: MmcBus> SdioInterface<B> {
         self.stream_start = 0;
         self.stream_end = 0;
         self.more_pending = false;
+        self.paused_until = None;
 
         self.card.enable_functions(FUNC1_MASK).await?;
         self.card.set_block_size(0, ESP_BLOCK_SIZE as u16).await?;
@@ -240,8 +249,15 @@ impl<B: MmcBus> SdioInterface<B> {
     /// of the stream buffer. Returns the number of bytes read.
     async fn read_stream(&mut self) -> Result<usize, MmcError> {
         let (interrupts, raw) = self.read_status().await?;
-        if interrupts & NEW_PACKET_INT != 0 {
+        const HANDLED: u32 = NEW_PACKET_INT | START_THROTTLE_INT | STOP_THROTTLE_INT;
+        if interrupts & HANDLED != 0 {
             self.write_reg32(REG_INT_CLR, interrupts).await?;
+        }
+        if interrupts & START_THROTTLE_INT != 0 {
+            self.paused_until = Some(Instant::now() + MAX_PAUSE);
+        }
+        if interrupts & STOP_THROTTLE_INT != 0 {
+            self.paused_until = None;
         }
 
         // Counted in bytes read, so data left from an earlier partial read
@@ -307,6 +323,10 @@ impl<B: MmcBus> Interface for SdioInterface<B> {
     }
 
     async fn wait_for_handshake(&mut self) {}
+
+    fn paused_until(&self) -> Option<Instant> {
+        self.paused_until
+    }
 
     async fn wait_for_ready(&mut self) {
         // Packets left from a streamed transfer, or bytes still pending on

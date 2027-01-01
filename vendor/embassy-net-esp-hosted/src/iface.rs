@@ -5,6 +5,7 @@
 //! and SDIO.
 
 use aligned::{A4, Aligned};
+use embassy_time::Instant;
 
 pub mod hd_spi;
 pub mod sdio;
@@ -20,6 +21,11 @@ pub trait Interface {
 
     /// Wait for the ESP to indicate that it has data to send.
     async fn wait_for_ready(&mut self);
+
+    /// Until when to hold back network data, if the ESP asked for a pause.
+    fn paused_until(&self) -> Option<Instant> {
+        None
+    }
 
     /// Perform a transfer, exchanging data with the ESP chip.
     ///

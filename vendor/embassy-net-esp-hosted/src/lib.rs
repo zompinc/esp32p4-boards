@@ -131,12 +131,51 @@ const MAX_IOCTL_SIZE: usize = if cfg!(feature = "esp-hosted-fg") {
 };
 const HEARTBEAT_MAX_GAP: Duration = Duration::from_secs(20);
 
+/// esp-hosted-mcu's private messages: the co-processor's at its start, which
+/// has its chip's ID, and the host's answer with its settings. Each is a list
+/// of tag, length and value.
+#[cfg(feature = "esp-hosted-mcu")]
+mod start_message {
+    pub const TYPE: u8 = 0x22;
+    const CHIP_ID: u8 = 0x12;
+
+    /// The chip's ID in the co-processor's message.
+    pub fn chip_id(message: &[u8]) -> Option<u8> {
+        let [TYPE, len, rest @ ..] = message else {
+            return None;
+        };
+        let mut rest = rest.get(..usize::from(*len))?;
+        while let [tag, len, values @ ..] = rest {
+            let value = values.get(..usize::from(*len))?;
+            if *tag == CHIP_ID {
+                return value.first().copied();
+            }
+            rest = &values[value.len()..];
+        }
+        None
+    }
+
+    /// The answer. Without the two thresholds (ESP-Hosted's defaults, in
+    /// percent of its queue) the co-processor drops what the radio cannot
+    /// take at once, and never asks for a pause.
+    pub const fn answer(chip_id: u8) -> [u8; 17] {
+        [
+            TYPE, 15, // The bytes that follow.
+            0x44, 1, 0, // The host's capabilities.
+            0x45, 1, chip_id, //
+            0x46, 1, 0, // No throughput test.
+            0x47, 1, 80, // Ask for a pause above this.
+            0x48, 1, 60, // End it below this.
+        ]
+    }
+}
+
 /// State for the esp-hosted driver.
 pub struct State {
     shared: Shared,
     ioctl_buffer: [u8; MAX_IOCTL_SIZE],
     msg_buffer: IoctlMessage,
-    ch: ch::State<MTU, 4, 4>,
+    ch: ch::State<MTU, 16, 8>,
     #[cfg(feature = "bluetooth")]
     bt: bluetooth::BtState,
 }
@@ -198,6 +237,8 @@ where
         reset,
         iface,
         heartbeat_deadline: Instant::now() + HEARTBEAT_MAX_GAP,
+        #[cfg(feature = "esp-hosted-mcu")]
+        started_chip: None,
         #[cfg(feature = "bluetooth")]
         bt: bt_runner,
     };
@@ -220,6 +261,9 @@ pub struct Runner<'a, I, OUT> {
 
     next_seq: u16,
     heartbeat_deadline: Instant,
+    /// The chip whose start message is not answered yet.
+    #[cfg(feature = "esp-hosted-mcu")]
+    started_chip: Option<u8>,
 
     iface: I,
     reset: OUT,
@@ -262,8 +306,36 @@ where
 
             self.iface.wait_for_handshake().await;
 
+            #[cfg(feature = "esp-hosted-mcu")]
+            if let Some(chip_id) = self.started_chip.take()
+                && let Some(if_type_and_num) = self.backend.encode_iface_type(InterfaceType::Priv)
+            {
+                let answer = start_message::answer(chip_id);
+                buffer[PayloadHeader::SIZE..][..answer.len()].copy_from_slice(&answer);
+                let header = PayloadHeader {
+                    if_type_and_num,
+                    len: answer.len() as _,
+                    offset: PayloadHeader::SIZE as _,
+                    seq_num: self.next_seq,
+                    ..Default::default()
+                };
+                self.next_seq = self.next_seq.wrapping_add(1);
+                header.copy(&mut buffer);
+                self.iface
+                    .transfer(&mut buffer, PayloadHeader::SIZE + answer.len())
+                    .await;
+                self.handle_rx(&mut buffer[..]);
+                continue;
+            }
+
+            let paused_until = self.iface.paused_until();
             let ioctl = self.shared.ioctl_wait_pending();
-            let tx = self.ch.tx_buf();
+            let tx = async {
+                if let Some(until) = paused_until {
+                    Timer::at(until).await;
+                }
+                self.ch.tx_buf().await
+            };
             let ev = self.iface.wait_for_ready();
             let hb = Timer::at(self.heartbeat_deadline);
 
@@ -451,6 +523,10 @@ where
                 debug!("priv rx: {:02x?}", payload);
                 #[cfg(feature = "defmt")]
                 debug!("priv rx: {=[u8]:02x}", payload);
+                #[cfg(feature = "esp-hosted-mcu")]
+                if let Some(chip_id) = start_message::chip_id(payload) {
+                    self.started_chip = Some(chip_id);
+                }
             }
             _ => warn!("unknown iftype {}", if_type_and_num),
         }

@@ -108,6 +108,7 @@ impl RpcBackend for McuBackend {
             2 => Some(InterfaceType::Ap),
             3 => Some(InterfaceType::Serial),
             4 => Some(InterfaceType::Hci),
+            5 => Some(InterfaceType::Priv),
             _ => None,
         }
     }
