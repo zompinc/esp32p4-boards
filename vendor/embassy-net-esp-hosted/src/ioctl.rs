@@ -26,6 +26,8 @@ struct SharedInner {
     ioctl: IoctlState,
     state: ControlState,
     connect: ConnectState,
+    /// Data frames go to the access point interface rather than the station.
+    softap: bool,
     control_waker: WakerRegistration,
     runner_waker: WakerRegistration,
 }
@@ -52,6 +54,7 @@ impl Shared {
             ioctl: IoctlState::Done { resp_len: 0 },
             state: ControlState::Init,
             connect: ConnectState::Idle,
+            softap: false,
             control_waker: WakerRegistration::new(),
             runner_waker: WakerRegistration::new(),
         }))
@@ -149,6 +152,14 @@ impl Shared {
                 Poll::Pending
             }
         })
+    }
+
+    pub(crate) fn set_softap(&self, softap: bool) {
+        self.0.borrow_mut().softap = softap;
+    }
+
+    pub(crate) fn is_softap(&self) -> bool {
+        self.0.borrow().softap
     }
 
     pub fn connect_begin(&self) {

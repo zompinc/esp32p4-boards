@@ -166,6 +166,17 @@ impl RpcBackend for FgBackend {
         Ok(())
     }
 
+    async fn start_softap(
+        &self,
+        _ctx: &mut IoctlCtx<'_>,
+        _ssid: &str,
+        _pwd: &str,
+        _channel: u8,
+    ) -> Result<[u8; 6], Error> {
+        // Only implemented for esp-hosted-mcu.
+        Err(Error::Internal)
+    }
+
     async fn connect_ap(&self, ctx: &mut IoctlCtx<'_>, ssid: &str, pwd: &str) -> Result<(), Error> {
         const WIFI_BAND_MODE_AUTO: i32 = 3;
 

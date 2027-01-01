@@ -10,7 +10,7 @@ use crate::proto::mcu::{
     Rpc_Req_OTABegin, Rpc_Req_OTAEnd, Rpc_Req_OTAWrite, Rpc_Req_SetMode, Rpc_Req_WifiClearApList, Rpc_Req_WifiConnect,
     Rpc_Req_WifiDisconnect, Rpc_Req_WifiInit, Rpc_Req_WifiScanGetApNum, Rpc_Req_WifiScanGetApRecord,
     Rpc_Req_WifiScanStart, Rpc_Req_WifiSetConfig, Rpc_Req_WifiStaGetApInfo, Rpc_Req_WifiStart, RpcEvent, RpcId,
-    RpcType, wifi_ap_record, wifi_config, wifi_config_, wifi_init_config, wifi_scan_threshold, wifi_sta_config,
+    RpcType, wifi_ap_config, wifi_ap_record, wifi_bss_max_idle_config, wifi_config, wifi_pmf_config, wifi_config_, wifi_init_config, wifi_scan_threshold, wifi_sta_config,
 };
 #[cfg(feature = "bluetooth")]
 use crate::proto::mcu::{Rpc_Req_FeatureControl, RpcFeature, RpcFeatureCommand, RpcFeatureOption};
@@ -105,6 +105,7 @@ impl RpcBackend for McuBackend {
     fn decode_iface_type(&self, iface_type: u8) -> Option<InterfaceType> {
         match iface_type {
             1 => Some(InterfaceType::Sta),
+            2 => Some(InterfaceType::Ap),
             3 => Some(InterfaceType::Serial),
             4 => Some(InterfaceType::Hci),
             _ => None,
@@ -233,6 +234,45 @@ impl RpcBackend for McuBackend {
         exchange!(ctx, ReqWifiClearApList, RespWifiClearApList, req);
 
         res
+    }
+
+    async fn start_softap(&self, ctx: &mut IoctlCtx<'_>, ssid: &str, pwd: &str, channel: u8) -> Result<[u8; 6], Error> {
+        /// WIFI_CIPHER_TYPE_CCMP: WPA2 with AES only.
+        const CIPHER_CCMP: i32 = 4;
+        /// Stations the access point admits at once.
+        const MAX_STATIONS: u32 = 4;
+
+        self.set_mode(ctx, WifiMode::Ap).await?;
+
+        let mut ap = wifi_ap_config::default();
+        ap.set_ssid(Vec::from_slice(ssid.as_bytes()).map_err(|_| Error::Internal)?);
+        ap.set_ssid_len(ssid.len() as u32);
+        ap.set_password(Vec::from_slice(pwd.as_bytes()).map_err(|_| Error::Internal)?);
+        ap.set_channel(u32::from(channel));
+        ap.set_authmode(encode_mcu_security(Security::Wpa2Psk));
+        ap.set_pairwise_cipher(CIPHER_CCMP);
+        ap.set_max_connection(MAX_STATIONS);
+        ap.set_beacon_interval(100);
+        ap.set_dtim_period(1);
+        // Present even at their defaults: the co-processor reads these nested
+        // messages without checking that they were sent, and hangs when they
+        // were not.
+        ap.set_pmf_cfg(wifi_pmf_config::default());
+        ap.set_bss_max_idle_cfg(wifi_bss_max_idle_config::default());
+        let mut req = Rpc_Req_WifiSetConfig::default();
+        req.set_iface(WifiInterface::Ap as _);
+        req.set_cfg(wifi_config {
+            u: Some(wifi_config_::U::Ap(ap)),
+        });
+        exchange!(ctx, ReqWifiSetConfig, RespWifiSetConfig, req);
+
+        self.start_wifi(ctx).await?;
+
+        let req = Rpc_Req_GetMacAddress {
+            mode: WifiInterface::Ap as i32,
+        };
+        let resp = exchange!(ctx, ReqGetMacAddress, RespGetMacAddress, req);
+        Ok(resp.mac[..6].try_into().unwrap())
     }
 
     async fn connect_ap(&self, ctx: &mut IoctlCtx<'_>, ssid: &str, pwd: &str) -> Result<(), Error> {

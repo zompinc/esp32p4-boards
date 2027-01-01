@@ -50,6 +50,8 @@ pub trait RpcBackend {
     async fn get_mac_addr(&self, ctx: &mut IoctlCtx<'_>) -> Result<[u8; 6], Error>;
     async fn scan<const N: usize>(&self, ctx: &mut IoctlCtx<'_>, result: &mut Vec<Network, N>) -> Result<(), Error>;
     async fn connect_ap(&self, ctx: &mut IoctlCtx<'_>, ssid: &str, pwd: &str) -> Result<(), Error>;
+    /// Runs the co-processor as a WPA2 access point; returns the AP's MAC address.
+    async fn start_softap(&self, ctx: &mut IoctlCtx<'_>, ssid: &str, pwd: &str, channel: u8) -> Result<[u8; 6], Error>;
     async fn disconnect_ap(&self, ctx: &mut IoctlCtx<'_>) -> Result<(), Error>;
     async fn get_fw_version(&self, ctx: &mut IoctlCtx<'_>) -> Result<FwVersion, Error>;
     async fn get_status(&self, ctx: &mut IoctlCtx<'_>) -> Result<Status, Error>;
@@ -131,6 +133,10 @@ impl RpcBackend for Backend {
 
     async fn connect_ap(&self, ctx: &mut IoctlCtx<'_>, ssid: &str, pwd: &str) -> Result<(), Error> {
         each_backend!(self, b => b.connect_ap(ctx, ssid, pwd).await)
+    }
+
+    async fn start_softap(&self, ctx: &mut IoctlCtx<'_>, ssid: &str, pwd: &str, channel: u8) -> Result<[u8; 6], Error> {
+        each_backend!(self, b => b.start_softap(ctx, ssid, pwd, channel).await)
     }
 
     async fn disconnect_ap(&self, ctx: &mut IoctlCtx<'_>) -> Result<(), Error> {
@@ -277,6 +283,15 @@ impl RpcBackend for NoBackend {
         Err(Error::Internal)
     }
     async fn connect_ap(&self, _ctx: &mut IoctlCtx<'_>, _ssid: &str, _pwd: &str) -> Result<(), Error> {
+        Err(Error::Internal)
+    }
+    async fn start_softap(
+        &self,
+        _ctx: &mut IoctlCtx<'_>,
+        _ssid: &str,
+        _pwd: &str,
+        _channel: u8,
+    ) -> Result<[u8; 6], Error> {
         Err(Error::Internal)
     }
     async fn disconnect_ap(&self, _ctx: &mut IoctlCtx<'_>) -> Result<(), Error> {

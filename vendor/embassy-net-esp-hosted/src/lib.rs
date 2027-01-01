@@ -136,7 +136,7 @@ pub struct State {
     shared: Shared,
     ioctl_buffer: [u8; MAX_IOCTL_SIZE],
     msg_buffer: IoctlMessage,
-    ch: ch::State<4, 4>,
+    ch: ch::State<MTU, 4, 4>,
     #[cfg(feature = "bluetooth")]
     bt: bluetooth::BtState,
 }
@@ -156,7 +156,7 @@ impl State {
 }
 
 /// Type alias for network driver.
-pub type NetDriver<'a> = ch::Device<'a>;
+pub type NetDriver<'a> = ch::Device<'a, MTU>;
 
 /// Handles returned by [`new`] for interacting with the esp-hosted driver.
 pub struct HostedResources<'a, I, OUT> {
@@ -183,7 +183,7 @@ where
     I: Interface,
     OUT: OutputPin,
 {
-    let (ch_runner, device) = ch::new(&mut state.ch, ch::driver::HardwareAddress::Ethernet([0; 6]), MTU);
+    let (ch_runner, device) = ch::new(&mut state.ch, ch::driver::HardwareAddress::Ethernet([0; 6]));
     let state_ch = ch_runner.state_runner();
 
     #[cfg(feature = "bluetooth")]
@@ -213,7 +213,7 @@ where
 
 /// Runner for communicating with the WiFi device.
 pub struct Runner<'a, I, OUT> {
-    ch: ch::Runner<'a>,
+    ch: ch::Runner<'a, MTU>,
     state_ch: ch::StateRunner<'a>,
     shared: &'a Shared,
     backend: Backend,
@@ -263,7 +263,7 @@ where
             self.iface.wait_for_handshake().await;
 
             let ioctl = self.shared.ioctl_wait_pending();
-            let tx = self.ch.tx();
+            let tx = self.ch.tx_buf();
             let ev = self.iface.wait_for_ready();
             let hb = Timer::at(self.heartbeat_deadline);
 
@@ -299,7 +299,12 @@ where
                 }
                 EitherMany::Second(packet) => {
                     let packet_len = packet.len();
-                    if let Some(if_type_and_num) = self.backend.encode_iface_type(InterfaceType::Sta) {
+                    let data_iface = if self.shared.is_softap() {
+                        InterfaceType::Ap
+                    } else {
+                        InterfaceType::Sta
+                    };
+                    if let Some(if_type_and_num) = self.backend.encode_iface_type(data_iface) {
                         buffer[PayloadHeader::SIZE..][..packet_len].copy_from_slice(&packet);
 
                         let header = PayloadHeader {
@@ -317,6 +322,7 @@ where
                         // packet and send nothing this iteration.
                         buffer[..PayloadHeader::SIZE].fill(0);
                     }
+                    self.ch.tx_done();
                 }
                 EitherMany::Third(()) => {
                     buffer[..PayloadHeader::SIZE].fill(0);
@@ -399,7 +405,10 @@ where
         let want_checksum = h.checksum;
         h.checksum = 0;
         let got_checksum = checksum(&buf[..PayloadHeader::SIZE + payload_len]);
-        if want_checksum != got_checksum {
+        // A co-processor built with the SDIO checksum off (Waveshare's C6
+        // firmware on the ESP32-P4-NANO) sends zero, as ESP-Hosted's own host
+        // accepts.
+        if want_checksum != 0 && want_checksum != got_checksum {
             warn!("rx: bad checksum. Got {:04x}, want {:04x}", got_checksum, want_checksum);
             return;
         }
@@ -408,13 +417,10 @@ where
         let if_type = self.backend.decode_iface_type(if_type_and_num & 0x0f);
 
         match if_type {
-            Some(InterfaceType::Sta) => match self.ch.try_rx_buf() {
-                Some(mut buf) if payload.len() <= buf.capacity() => {
-                    buf.set_len(payload.len());
-                    buf.copy_from_slice(payload);
-                    if self.ch.try_rx(buf).is_err() {
-                        warn!("failed to push rxd packet to the channel.");
-                    }
+            Some(InterfaceType::Sta | InterfaceType::Ap) => match self.ch.try_rx_buf() {
+                Some(rx) if payload.len() <= rx.len() => {
+                    rx[..payload.len()].copy_from_slice(payload);
+                    self.ch.rx_done(payload.len());
                 }
                 Some(_) => warn!("rxd packet too big for the packet buffer, dropping."),
                 None => warn!("no rx buffer, dropping rxd packet."),

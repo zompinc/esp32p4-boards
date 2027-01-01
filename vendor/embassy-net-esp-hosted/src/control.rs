@@ -74,6 +74,8 @@ const FW_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Handle for managing the network and WiFI state.
 pub struct Control<'a> {
     state_ch: ch::StateRunner<'a>,
+    /// The released embassy-net-driver-channel cannot read the address back.
+    mac_addr: [u8; 6],
     ioctl: IoctlCtx<'a>,
     backend: Backend,
     /// The firmware answers `ConnectAP` only once the association attempt has
@@ -161,6 +163,7 @@ impl<'a> Control<'a> {
     ) -> Self {
         Self {
             state_ch,
+            mac_addr: [0; 6],
             ioctl: IoctlCtx::new(shared, ioctl_buffer, msg_buffer),
             backend: Backend::default(),
             #[cfg(feature = "esp-hosted-fg")]
@@ -195,6 +198,7 @@ impl<'a> Control<'a> {
         #[cfg(feature = "defmt")]
         debug!("mac addr: {=[u8]:02x}", mac_addr);
         self.state_ch.set_hardware_address(HardwareAddress::Ethernet(mac_addr));
+        self.mac_addr = mac_addr;
 
         // esp-hosted-fg builds without GetFwVersion (releases up to and
         // including fg-v0.0.5) also predate EventStationConnectedToAp,
@@ -237,7 +241,7 @@ impl<'a> Control<'a> {
     /// iface.set_hardware_addr(HardwareAddress::from_driver(ctl.hardware_address()).unwrap());
     /// ```
     pub fn hardware_address(&self) -> HardwareAddress {
-        self.state_ch.get_hardware_address()
+        HardwareAddress::Ethernet(self.mac_addr)
     }
 
     /// Reset ESP and initialization state
@@ -279,6 +283,22 @@ impl<'a> Control<'a> {
             self.state_ch.set_link_state(LinkState::Up);
         }
 
+        Ok(())
+    }
+
+    /// Run the co-processor as a WPA2 (CCMP) access point on `channel`, in
+    /// place of the station [`init`](Self::init) starts. Frames then flow on
+    /// the access point's interface, and the hardware address becomes the
+    /// access point's. Only esp-hosted-mcu supports it.
+    pub async fn start_ap(&mut self, ssid: &str, password: &str, channel: u8) -> Result<(), Error> {
+        let mac_addr = self
+            .backend
+            .start_softap(&mut self.ioctl, ssid, password, channel)
+            .await?;
+        self.state_ch.set_hardware_address(HardwareAddress::Ethernet(mac_addr));
+        self.mac_addr = mac_addr;
+        self.shared().set_softap(true);
+        self.state_ch.set_link_state(LinkState::Up);
         Ok(())
     }
 
