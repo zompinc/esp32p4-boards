@@ -113,7 +113,7 @@ enum RpcId {
 	//Req_MemMonitor                    = 268; //0x10c
 	//Req_WifiScanParams                = 269; //0x10d
 
-	//Req_WifiSetPs                     = 270; //0x10e
+	Req_WifiSetPs                     = 270; //0x10e
 	//Req_WifiGetPs                     = 271; //0x10f
 
 	Req_OTABegin                      = 272; //0x110
@@ -302,7 +302,7 @@ enum RpcId {
 	//Resp_MemMonitor                   = 524;
 	//Resp_WifiScanParams               = 525;
 
-	//Resp_WifiSetPs                    = 526;
+	Resp_WifiSetPs                    = 526;
 	//Resp_WifiGetPs                    = 527;
 
 	Resp_OTABegin                     = 528;
@@ -2181,7 +2181,7 @@ message Rpc {
 		//Rpc_Req_MemMonitor                  req_mem_monitor                   = 268;
 		//Rpc_Req_WifiScanParams              req_wifi_scan_params              = 269;
 
-		//Rpc_Req_SetPs                       req_wifi_set_ps                   = 270;
+		Rpc_Req_SetPs                       req_wifi_set_ps                   = 270;
 		//Rpc_Req_GetPs                       req_wifi_get_ps                   = 271;
 
 		Rpc_Req_OTABegin                    req_ota_begin                     = 272;
@@ -2321,7 +2321,7 @@ message Rpc {
 		//Rpc_Resp_MemMonitor                 resp_mem_monitor                   = 524;
 		//Rpc_Resp_WifiScanParams             resp_wifi_scan_params              = 525;
 
-		//Rpc_Resp_SetPs                      resp_wifi_set_ps                   = 526;
+		Rpc_Resp_SetPs                      resp_wifi_set_ps                   = 526;
 		//Rpc_Resp_GetPs                      resp_wifi_get_ps                   = 527;
 
 		Rpc_Resp_OTABegin                   resp_ota_begin                     = 528;

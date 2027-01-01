@@ -153,6 +153,8 @@ async fn stay(control: &mut Control<'static>, stack: Stack<'static>, ssid: &str)
                 continue;
             }
         }
+        let awake = with_timeout(PATIENCE, control.set_power_saving(false)).await;
+        info!("power saving off: {awake:?}");
         if with_timeout(PATIENCE, stack.wait_config_up())
             .await
             .is_err()

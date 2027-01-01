@@ -7,7 +7,7 @@ use crate::proto::mcu::Rpc_::Payload;
 use crate::proto::mcu::RpcEvent_::Payload as EventPayload;
 use crate::proto::mcu::{
     Rpc, Rpc_Req_ConfigHeartbeat, Rpc_Req_GetCoprocessorFwVersion, Rpc_Req_GetMacAddress, Rpc_Req_OTAActivate,
-    Rpc_Req_OTABegin, Rpc_Req_OTAEnd, Rpc_Req_OTAWrite, Rpc_Req_SetMode, Rpc_Req_WifiClearApList, Rpc_Req_WifiConnect,
+    Rpc_Req_OTABegin, Rpc_Req_OTAEnd, Rpc_Req_OTAWrite, Rpc_Req_SetMode, Rpc_Req_SetPs, Rpc_Req_WifiClearApList, Rpc_Req_WifiConnect,
     Rpc_Req_WifiDisconnect, Rpc_Req_WifiInit, Rpc_Req_WifiScanGetApNum, Rpc_Req_WifiScanGetApRecord,
     Rpc_Req_WifiScanStart, Rpc_Req_WifiSetConfig, Rpc_Req_WifiStaGetApInfo, Rpc_Req_WifiStart, RpcEvent, RpcId,
     RpcType, wifi_ap_config, wifi_ap_record, wifi_bss_max_idle_config, wifi_config, wifi_pmf_config, wifi_config_, wifi_init_config, wifi_scan_threshold, wifi_sta_config,
@@ -291,6 +291,13 @@ impl RpcBackend for McuBackend {
         let req = Rpc_Req_WifiConnect::default();
         exchange!(ctx, ReqWifiConnect, RespWifiConnect, req);
 
+        Ok(())
+    }
+
+    async fn set_power_saving(&self, ctx: &mut IoctlCtx<'_>, on: bool) -> Result<(), Error> {
+        // WIFI_PS_NONE and WIFI_PS_MIN_MODEM, passed on as they are.
+        let req = Rpc_Req_SetPs { r#type: i32::from(on) };
+        exchange!(ctx, ReqWifiSetPs, RespWifiSetPs, req);
         Ok(())
     }
 

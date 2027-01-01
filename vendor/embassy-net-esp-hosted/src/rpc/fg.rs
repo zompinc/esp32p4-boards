@@ -192,6 +192,10 @@ impl RpcBackend for FgBackend {
         Ok(())
     }
 
+    async fn set_power_saving(&self, _ctx: &mut IoctlCtx<'_>, _on: bool) -> Result<(), Error> {
+        Err(Error::Internal)
+    }
+
     async fn disconnect_ap(&self, ctx: &mut IoctlCtx<'_>) -> Result<(), Error> {
         let req = CtrlMsg_Req_GetStatus {};
         exchange!(ctx, ReqDisconnectAp, RespDisconnectAp, req);

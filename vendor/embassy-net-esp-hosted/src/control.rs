@@ -302,6 +302,13 @@ impl<'a> Control<'a> {
         Ok(())
     }
 
+    /// Whether the radio sleeps between the access point's beacons, as it does
+    /// by default. Packets to it then wait for it to wake, which adds tens of
+    /// milliseconds and slows TCP down. Only esp-hosted-mcu supports it.
+    pub async fn set_power_saving(&mut self, on: bool) -> Result<(), Error> {
+        self.backend.set_power_saving(&mut self.ioctl, on).await
+    }
+
     /// Disconnect from any currently connected network.
     pub async fn disconnect(&mut self) -> Result<(), Error> {
         self.backend.disconnect_ap(&mut self.ioctl).await?;

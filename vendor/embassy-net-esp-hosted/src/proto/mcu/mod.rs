@@ -48936,6 +48936,19 @@ impl ::micropb::MessageDecode for Rpc {
                     };
                     mut_ref.decode_len_delimited(decoder)?;
                 }
+                270u32 => {
+                    let mut_ref = loop {
+                        if let ::core::option::Option::Some(variant) = &mut self.r#payload {
+                            if let Rpc_::Payload::ReqWifiSetPs(variant) = &mut *variant {
+                                break &mut *variant;
+                            }
+                        }
+                        self.r#payload = ::core::option::Option::Some(Rpc_::Payload::ReqWifiSetPs(
+                            ::core::default::Default::default(),
+                        ));
+                    };
+                    mut_ref.decode_len_delimited(decoder)?;
+                }
                 272u32 => {
                     let mut_ref = loop {
                         if let ::core::option::Option::Some(variant) = &mut self.r#payload {
@@ -49177,6 +49190,19 @@ impl ::micropb::MessageDecode for Rpc {
                             }
                         }
                         self.r#payload = ::core::option::Option::Some(Rpc_::Payload::RespOtaActivate(
+                            ::core::default::Default::default(),
+                        ));
+                    };
+                    mut_ref.decode_len_delimited(decoder)?;
+                }
+                526u32 => {
+                    let mut_ref = loop {
+                        if let ::core::option::Option::Some(variant) = &mut self.r#payload {
+                            if let Rpc_::Payload::RespWifiSetPs(variant) = &mut *variant {
+                                break &mut *variant;
+                            }
+                        }
+                        self.r#payload = ::core::option::Option::Some(Rpc_::Payload::RespWifiSetPs(
                             ::core::default::Default::default(),
                         ));
                     };
@@ -50065,6 +50091,11 @@ impl ::micropb::MessageEncode for Rpc {
                     encoder.encode_varint32(2130u32)?;
                     val_ref.encode_len_delimited(encoder)?;
                 }
+                Rpc_::Payload::ReqWifiSetPs(val_ref) => {
+                    let val_ref = &*val_ref;
+                    encoder.encode_varint32(2162u32)?;
+                    val_ref.encode_len_delimited(encoder)?;
+                }
                 Rpc_::Payload::ReqOtaBegin(val_ref) => {
                     let val_ref = &*val_ref;
                     encoder.encode_varint32(2178u32)?;
@@ -50158,6 +50189,11 @@ impl ::micropb::MessageEncode for Rpc {
                 Rpc_::Payload::RespOtaActivate(val_ref) => {
                     let val_ref = &*val_ref;
                     encoder.encode_varint32(4178u32)?;
+                    val_ref.encode_len_delimited(encoder)?;
+                }
+                Rpc_::Payload::RespWifiSetPs(val_ref) => {
+                    let val_ref = &*val_ref;
+                    encoder.encode_varint32(4210u32)?;
                     val_ref.encode_len_delimited(encoder)?;
                 }
                 Rpc_::Payload::RespOtaBegin(val_ref) => {
@@ -50279,6 +50315,10 @@ impl ::micropb::MessageEncode for Rpc {
                     let val_ref = &*val_ref;
                     size += 2usize + ::micropb::size::sizeof_len_record(val_ref.compute_size());
                 }
+                Rpc_::Payload::ReqWifiSetPs(val_ref) => {
+                    let val_ref = &*val_ref;
+                    size += 2usize + ::micropb::size::sizeof_len_record(val_ref.compute_size());
+                }
                 Rpc_::Payload::ReqOtaBegin(val_ref) => {
                     let val_ref = &*val_ref;
                     size += 2usize + ::micropb::size::sizeof_len_record(val_ref.compute_size());
@@ -50352,6 +50392,10 @@ impl ::micropb::MessageEncode for Rpc {
                     size += 2usize + ::micropb::size::sizeof_len_record(val_ref.compute_size());
                 }
                 Rpc_::Payload::RespOtaActivate(val_ref) => {
+                    let val_ref = &*val_ref;
+                    size += 2usize + ::micropb::size::sizeof_len_record(val_ref.compute_size());
+                }
+                Rpc_::Payload::RespWifiSetPs(val_ref) => {
                     let val_ref = &*val_ref;
                     size += 2usize + ::micropb::size::sizeof_len_record(val_ref.compute_size());
                 }
@@ -50436,6 +50480,7 @@ pub mod Rpc_ {
         ///Rpc_Req_GetMode                     req_get_wifi_mode                 = 259;
         ReqSetWifiMode(super::Rpc_Req_SetMode),
         ReqOtaActivate(super::Rpc_Req_OTAActivate),
+        ReqWifiSetPs(super::Rpc_Req_SetPs),
         ReqOtaBegin(super::Rpc_Req_OTABegin),
         ReqOtaWrite(super::Rpc_Req_OTAWrite),
         ReqOtaEnd(super::Rpc_Req_OTAEnd),
@@ -50468,6 +50513,7 @@ pub mod Rpc_ {
         ///Rpc_Resp_GetMode                    resp_get_wifi_mode                 = 515;
         RespSetWifiMode(super::Rpc_Resp_SetMode),
         RespOtaActivate(super::Rpc_Resp_OTAActivate),
+        RespWifiSetPs(super::Rpc_Resp_SetPs),
         RespOtaBegin(super::Rpc_Resp_OTABegin),
         RespOtaWrite(super::Rpc_Resp_OTAWrite),
         RespOtaEnd(super::Rpc_Resp_OTAEnd),
@@ -51152,6 +51198,7 @@ impl RpcId {
     pub const ReqSetWifiMode: Self = Self(260);
     ///0x10a
     pub const ReqOtaActivate: Self = Self(266);
+    pub const ReqWifiSetPs: Self = Self(270);
     ///0x110
     pub const ReqOtaBegin: Self = Self(272);
     ///0x111
@@ -51209,6 +51256,7 @@ impl RpcId {
     ///Resp_GetSoftAPConnectedSTAList    = 524;
     ///Resp_StopSoftAP                   = 525;
     pub const RespOtaActivate: Self = Self(522);
+    pub const RespWifiSetPs: Self = Self(526);
     pub const RespOtaBegin: Self = Self(528);
     pub const RespOtaWrite: Self = Self(529);
     pub const RespOtaEnd: Self = Self(530);
