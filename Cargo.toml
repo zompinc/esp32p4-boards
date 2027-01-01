@@ -80,6 +80,8 @@ workspace = true
 
 [workspace]
 members = ["firmware", "tools/update"]
+# Someone else's code, with its own style.
+exclude = ["vendor"]
 # So `cargo build` covers both packages.
 default-members = [".", "firmware"]
 
