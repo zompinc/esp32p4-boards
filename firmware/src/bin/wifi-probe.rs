@@ -12,6 +12,8 @@
 #![no_std]
 #![no_main]
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use embassy_executor::Spawner;
 use embassy_net::{DhcpConfig, Stack, StackResources, driver::HardwareAddress, tcp::TcpSocket};
 use embassy_net_esp_hosted::{Control, NetDriver, Network, iface::sdio::SdioInterface};
@@ -37,6 +39,13 @@ const PASSWORD: Option<&str> = option_env!("WIFI_PASSWORD");
 const SDIO_HZ: u32 = 40_000_000;
 const SEND_PORT: u16 = 5001;
 const READ_PORT: u16 = 5002;
+/// The most sent and not yet acknowledged. At 2.4 GHz more than this overflows
+/// the co-processor's queue: it drops packets, and the resending then takes
+/// most of the air (8 Mbit/s with 8 KiB, 3 to 4 with 32).
+const IN_FLIGHT_2_4_GHZ: usize = 8 * 1024;
+const IN_FLIGHT_5_GHZ: usize = 32 * 1024;
+/// The highest channel at 2.4 GHz.
+const LAST_2_4_GHZ: u32 = 14;
 /// How long a rate is measured.
 const RUN: Duration = Duration::from_secs(10);
 /// How long the co-processor may take to start, or to join a network.
@@ -50,7 +59,9 @@ static CONTROLLER: StaticCell<SdHostController<'static>> = StaticCell::new();
 static STATE: StaticCell<embassy_net_esp_hosted::State> = StaticCell::new();
 /// The DHCP client's and the two ports'.
 static SOCKETS: StaticCell<StackResources<3>> = StaticCell::new();
-static SEND_TX: ConstStaticCell<[u8; 32 * 1024]> = ConstStaticCell::new([0; 32 * 1024]);
+static SEND_TX: ConstStaticCell<[u8; IN_FLIGHT_5_GHZ]> = ConstStaticCell::new([0; IN_FLIGHT_5_GHZ]);
+/// The network's channel, once joined.
+static CHANNEL: AtomicU32 = AtomicU32::new(0);
 static READ_RX: ConstStaticCell<[u8; 32 * 1024]> = ConstStaticCell::new([0; 32 * 1024]);
 
 #[esp_rtos::main]
@@ -166,7 +177,10 @@ async fn stay(control: &mut Control<'static>, stack: Stack<'static>, ssid: &str)
         }
         while stack.is_link_up() {
             match with_timeout(PATIENCE, control.get_status()).await {
-                Ok(Ok(status)) => info!("channel {}, {} dBm", status.channel, status.rssi),
+                Ok(Ok(status)) => {
+                    CHANNEL.store(status.channel, Ordering::Relaxed);
+                    info!("channel {}, {} dBm", status.channel, status.rssi);
+                }
                 other => warn!("status: {other:?}"),
             }
             with_timeout(Duration::from_secs(10), stack.wait_link_down())
@@ -195,7 +209,12 @@ async fn send(stack: Stack<'static>) {
     let (mut rx, tx) = ([0; 1024], SEND_TX.take());
     let block = [0x55; 1460];
     loop {
-        let mut socket = TcpSocket::new(stack, &mut rx, tx);
+        let in_flight = if CHANNEL.load(Ordering::Relaxed) > LAST_2_4_GHZ {
+            IN_FLIGHT_5_GHZ
+        } else {
+            IN_FLIGHT_2_4_GHZ
+        };
+        let mut socket = TcpSocket::new(stack, &mut rx, &mut tx[..in_flight]);
         if !accept(&mut socket, SEND_PORT).await {
             continue;
         }

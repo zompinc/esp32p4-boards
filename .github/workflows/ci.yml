@@ -69,6 +69,8 @@ jobs:
           cargo clippy --release -p esp32p4-boards-firmware --features nano --lib --bins -- -D warnings
           cargo clippy --release -p esp32p4-boards-firmware --features wt99p4c5-s1 --lib --bins -- -D warnings
           cargo clippy --release -p esp32p4-boards-firmware --features nano,psram-pool --bins -- -D warnings
+          cargo clippy --release -p esp32p4-boards-firmware --features nano,wifi --bin wifi-probe -- -D warnings
+          cargo clippy --release -p esp32p4-boards-firmware --features wt99p4c5-s1,wifi --bin wifi-probe -- -D warnings
           cargo clippy --release -p update --target x86_64-unknown-linux-gnu -- -D warnings
 
       # The library's unit tests on the host, as the bare-metal target has no
