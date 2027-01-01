@@ -8,9 +8,10 @@
 1. A received checksum of zero is accepted. Waveshare's C6 firmware on the ESP32-P4-NANO is built with the SDIO checksum off and sends zero, which ESP-Hosted's own host accepts too.
 1. Flow control for esp-hosted-mcu: the co-processor's start message is answered with ESP-Hosted's throttling thresholds, and network data waits while the co-processor asks for a pause (SDIO interrupts 7 and 6). Without the answer it drops what the radio cannot take at once: a WT99P4C5-S1 then sent 0.2 Mbit/s over TCP, and read 17. The channel has 16 receive and 8 transmit buffers instead of 4 and 4.
 1. `Control::set_power_saving(on)` for esp-hosted-mcu, with its request (270, 526) enabled by hand in the `.proto` and in the generated `mod.rs`. By default the radio sleeps between beacons: a WT99P4C5-S1 then answered a ping in 62 ms on average, and in 2 ms with it off.
-1. Upstream's requests are logged by their kind or length alone, as `connect`'s holds the password; an answer that is too long or has a short MAC address is an error instead of a panic; and the heartbeat's end is noticed also while the interface is always ready.
+1. Upstream's requests are logged by their kind or length alone, and packets by their header, as `connect`'s holds the password; an answer that is too long or has a short MAC address is an error instead of a panic; and the heartbeat's end is noticed also while the interface is always ready.
 
 The first commit of this directory is the unchanged upstream copy, so `git diff` against it shows the patch.
 
-Known gap: after a header that makes no sense, the SDIO stream is not brought back in step. The heartbeat then stops, and the runner ends after 20 s.
+Known gap: after a header that makes no sense, the SDIO stream is not brought back in step. The heartbeat then usually stops, and the runner ends after 20 s.
+
 `LICENSE-MIT` and `LICENSE-APACHE` are embassy's, from the same commit. The `.proto` files are Espressif's, with their own notices.

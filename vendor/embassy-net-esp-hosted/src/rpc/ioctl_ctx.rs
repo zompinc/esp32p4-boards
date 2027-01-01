@@ -77,7 +77,7 @@ impl<'a> IoctlCtx<'a> {
 }
 
 impl Ioctl<'_> {
-    pub async fn exchange(&mut self, msg: &mut (impl MessageDecode + MessageEncode)) -> Result<(), Error> {
+    pub async fn exchange(&mut self, msg: &mut (impl MessageDecode + MessageEncode + Default)) -> Result<(), Error> {
         let buf_len = self.ioctl_buffer.len();
 
         let mut encoder = PbEncoder::new(&mut self.ioctl_buffer[..]);
@@ -94,6 +94,9 @@ impl Ioctl<'_> {
 
         DropGuard::dismiss(ioctl);
 
+        // Decoding keeps what the answer leaves out: the request, which may
+        // hold a password, would pass for the answer and be logged.
+        *msg = Default::default();
         let mut decoder = PbDecoder::new(&self.ioctl_buffer[..]);
         // Do not fail if we receive more data than what fits into the statically sized vecs.
         decoder.ignore_repeated_cap_err = true;

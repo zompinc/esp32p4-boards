@@ -448,9 +448,9 @@ where
 
             if buffer[0] != 0 {
                 #[cfg(feature = "log")]
-                trace!("tx: {:02x?}", &buffer[..40]);
+                trace!("tx: {:02x?}", &buffer[..PayloadHeader::SIZE]);
                 #[cfg(feature = "defmt")]
-                trace!("tx: {=[u8]:02x}", &buffer[..40]);
+                trace!("tx: {=[u8]:02x}", &buffer[..PayloadHeader::SIZE]);
             }
 
             self.iface.transfer(&mut buffer, tx_len).await;
@@ -461,9 +461,9 @@ where
 
     fn handle_rx(&mut self, buf: &mut [u8]) {
         #[cfg(feature = "log")]
-        trace!("rx: {:02x?}", &buf[..40]);
+        trace!("rx: {:02x?}", &buf[..PayloadHeader::SIZE]);
         #[cfg(feature = "defmt")]
-        trace!("rx: {=[u8]:02x}", &buf[..40]);
+        trace!("rx: {=[u8]:02x}", &buf[..PayloadHeader::SIZE]);
 
         let buf_len = buf.len();
         let h = PayloadHeader::from_bytes_mut((&mut buf[..PayloadHeader::SIZE]).try_into().unwrap());
