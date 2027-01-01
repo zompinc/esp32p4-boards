@@ -25,7 +25,8 @@ macro_rules! exchange {
             uid: 0,
         };
 
-        debug!("ioctl req: {:?}", msg);
+        // Not what it holds: that may be a password.
+        debug!("ioctl req: {:?}", msg.msg_id);
         ioctl.exchange(msg).await?;
         debug!("ioctl resp: {:?}", msg);
 
@@ -148,7 +149,8 @@ impl RpcBackend for FgBackend {
             uid: 0,
         };
 
-        debug!("ioctl req: {:?}", msg);
+        // Not what it holds: that may be a password.
+        debug!("ioctl req: {:?}", msg.msg_id);
         ioctl.exchange(msg).await?;
         debug!("ioctl resp: {:?}", msg);
 

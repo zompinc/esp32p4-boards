@@ -27,7 +27,8 @@ macro_rules! exchange {
             payload: Some(Payload::$req_variant($req)),
         };
 
-        debug!("ioctl req: {:?}", msg);
+        // Not what it holds: that may be a password.
+        debug!("ioctl req: {:?}", msg.msg_id);
         ioctl.exchange(msg).await?;
         debug!("ioctl resp: {:?}", msg);
 
@@ -46,6 +47,11 @@ macro_rules! exchange {
 enum WifiInterface {
     Sta = 0,
     Ap = 1,
+}
+
+/// The MAC address in `bytes`, if they are long enough.
+fn mac(bytes: &[u8]) -> Result<[u8; 6], Error> {
+    bytes.first_chunk().copied().ok_or(Error::Internal)
 }
 
 /// FG (`esp_hosted_config.proto`) RPC backend.
@@ -193,7 +199,7 @@ impl RpcBackend for McuBackend {
             mode: WifiInterface::Sta as i32,
         };
         let resp = exchange!(ctx, ReqGetMacAddress, RespGetMacAddress, req);
-        Ok(resp.mac[..6].try_into().unwrap())
+        mac(&resp.mac)
     }
 
     async fn scan<const N: usize>(&self, ctx: &mut IoctlCtx<'_>, result: &mut Vec<Network, N>) -> Result<(), Error> {
@@ -273,7 +279,7 @@ impl RpcBackend for McuBackend {
             mode: WifiInterface::Ap as i32,
         };
         let resp = exchange!(ctx, ReqGetMacAddress, RespGetMacAddress, req);
-        Ok(resp.mac[..6].try_into().unwrap())
+        mac(&resp.mac)
     }
 
     async fn connect_ap(&self, ctx: &mut IoctlCtx<'_>, ssid: &str, pwd: &str) -> Result<(), Error> {
@@ -313,11 +319,9 @@ impl RpcBackend for McuBackend {
         let ap = &resp.ap_record;
         let ssid = core::str::from_utf8(&ap.ssid).map_err(|_| Error::Internal)?;
         let ssid = String::try_from(ssid.trim_end_matches('\0')).map_err(|_| Error::Internal)?;
-        let mut bssid = [0u8; 6];
-        bssid.copy_from_slice(&ap.bssid[0..6]);
         Ok(Status {
             ssid,
-            bssid,
+            bssid: mac(&ap.bssid)?,
             rssi: ap.rssi as _,
             channel: ap.primary,
             security: map_mcu_security(ap.authmode),
@@ -336,7 +340,8 @@ impl RpcBackend for McuBackend {
             payload: Some(Payload::ReqGetCoprocessorFwversion(req)),
         };
 
-        debug!("ioctl req: {:?}", msg);
+        // Not what it holds: that may be a password.
+        debug!("ioctl req: {:?}", msg.msg_id);
         ioctl.exchange(msg).await?;
         debug!("ioctl resp: {:?}", msg);
 

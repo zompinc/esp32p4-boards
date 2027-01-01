@@ -2,8 +2,9 @@
 //! the WT99P4C5-S1's ESP32-C5) as a Wi-Fi station: lists the networks in
 //! range, then joins the one in `WIFI_SSID` with `WIFI_PASSWORD`, both read
 //! when the program is built, and joins it again whenever it is lost. Without
-//! `WIFI_SSID` it only lists. The password is then in the program's image: use
-//! a network made for the test.
+//! `WIFI_SSID` it only lists. The password is then in the program's image, and
+//! the co-processor may keep it in its own flash too: use a network made for
+//! the test.
 //!
 //! Once it has an address it answers pings, and measures the rate for 10 s
 //! with whoever connects: to port 5001 it sends as fast as it can, and from
@@ -221,8 +222,9 @@ async fn send(stack: Stack<'static>) {
         let start = Instant::now();
         let mut sent = 0;
         while start.elapsed() < RUN {
-            match socket.write(&block).await {
-                Ok(bytes) if bytes > 0 => sent += bytes as u64,
+            // A client that takes nothing could hold it for longer than `RUN`.
+            match with_timeout(RUN, socket.write(&block)).await {
+                Ok(Ok(bytes)) if bytes > 0 => sent += bytes as u64,
                 _ => break,
             }
         }

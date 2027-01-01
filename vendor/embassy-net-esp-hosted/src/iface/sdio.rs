@@ -11,8 +11,7 @@
 //! in one transfer, each with its own header. Both work: whatever is pending
 //! is read into a stream buffer and handed out one packet at a time.
 //!
-//! The co-processor must also keep the SDIO payload checksum enabled (the
-//! default), as the transport layer always uses it.
+//! The SDIO payload checksum may be on (the co-processor's default) or off.
 
 use ::sdio::sdio::SdioCard;
 use ::sdio::{MmcBus, MmcError};
@@ -248,6 +247,8 @@ impl<B: MmcBus> SdioInterface<B> {
     /// Reads what the co-processor has pending, up to one chunk, onto the end
     /// of the stream buffer. Returns the number of bytes read.
     async fn read_stream(&mut self) -> Result<usize, MmcError> {
+        // First, so that a failure below waits for an interrupt before the next try.
+        self.more_pending = false;
         let (interrupts, raw) = self.read_status().await?;
         const HANDLED: u32 = NEW_PACKET_INT | START_THROTTLE_INT | STOP_THROTTLE_INT;
         if interrupts & HANDLED != 0 {
@@ -264,8 +265,13 @@ impl<B: MmcBus> SdioInterface<B> {
         // shows here without a new interrupt.
         let raw = raw & ESP_LEN_MASK;
         let pending = (raw.wrapping_sub(self.rx_byte_count) & ESP_LEN_MASK) as usize;
-        self.more_pending = false;
         if pending == 0 {
+            return Ok(0);
+        }
+        // The data window is no longer than this. Its heartbeats then stop
+        // coming through too, and the runner ends.
+        if pending >= ESP_DATA_END_ADDR as usize {
+            warn!("sdio: {} bytes pending, impossible", pending);
             return Ok(0);
         }
 

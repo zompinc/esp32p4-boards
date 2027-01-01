@@ -90,7 +90,8 @@ impl Shared {
     }
 
     pub fn ioctl(&self, buf: &mut [u8], req_len: usize) -> impl Future<Output = usize> + '_ {
-        trace!("ioctl req bytes: {:02x}", Bytes(&buf[..req_len]));
+        // Not the bytes: they may hold a password.
+        trace!("ioctl req: {} bytes", req_len);
 
         {
             let mut this = self.0.borrow_mut();
@@ -107,11 +108,16 @@ impl Shared {
             trace!("ioctl resp bytes: {:02x}", Bytes(response));
 
             // TODO fix this
-            (unsafe { &mut *buf }[..response.len()]).copy_from_slice(response);
-
-            this.ioctl = IoctlState::Done {
-                resp_len: response.len(),
+            let resp_len = if let Some(buf) = unsafe { &mut *buf }.get_mut(..response.len()) {
+                buf.copy_from_slice(response);
+                response.len()
+            } else {
+                // An empty one answers nothing that was asked.
+                warn!("IOCTL response of {} bytes is too long", response.len());
+                0
             };
+
+            this.ioctl = IoctlState::Done { resp_len };
             this.control_waker.wake();
         } else {
             warn!("IOCTL Response but no pending Ioctl");

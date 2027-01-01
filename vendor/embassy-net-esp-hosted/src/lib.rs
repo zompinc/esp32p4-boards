@@ -304,6 +304,18 @@ where
                 self.shared.interface_ready();
             }
 
+            // Here, not only when the timer below wins: an interface that is
+            // always ready would keep it from that.
+            if Instant::now() >= self.heartbeat_deadline {
+                // Extend the deadline if initializing
+                if let ioctl::ControlState::Reboot | ioctl::ControlState::WaitingForInit = self.shared.state() {
+                    self.heartbeat_deadline = Instant::now() + HEARTBEAT_MAX_GAP;
+                } else {
+                    error!("Heartbeat from ESP32 stopped");
+                    return Err(HeartbeatStopped);
+                }
+            }
+
             self.iface.wait_for_handshake().await;
 
             #[cfg(feature = "esp-hosted-mcu")]
@@ -400,15 +412,8 @@ where
                     buffer[..PayloadHeader::SIZE].fill(0);
                     tx_len = 0;
                 }
-                EitherMany::Fourth(()) => {
-                    // Extend the deadline if initializing
-                    if let ioctl::ControlState::Reboot | ioctl::ControlState::WaitingForInit = self.shared.state() {
-                        self.heartbeat_deadline = Instant::now() + HEARTBEAT_MAX_GAP;
-                        continue;
-                    }
-                    error!("Heartbeat from ESP32 stopped");
-                    return Err(HeartbeatStopped);
-                }
+                // The heartbeat's deadline, checked above.
+                EitherMany::Fourth(()) => continue,
 
                 // Bluetooth HCI packet queued by the host stack.
                 #[cfg(feature = "bluetooth")]
